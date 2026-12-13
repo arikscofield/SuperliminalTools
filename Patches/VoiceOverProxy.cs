@@ -32,7 +32,7 @@ public class VoiceOverStartProxyPatch
     {
         if (VoiceOverProxy.VoicelineDurations.TryGetValue(__instance.name, out int frameDuration))
         {
-            var endFrame = Time.renderedFrameCount + frameDuration;
+            var endFrame = SuperliminalTools.TASMod.Demo.DemoRecorder.SimFrame + frameDuration;
 
             if (VoiceOverProxy.VoicelineEndFrames.ContainsKey(__instance.name))
             {
@@ -40,7 +40,7 @@ public class VoiceOverStartProxyPatch
             }
             else
             {
-                VoiceOverProxy.VoicelineEndFrames.Add(__instance.name, Time.renderedFrameCount + frameDuration);
+                VoiceOverProxy.VoicelineEndFrames.Add(__instance.name, SuperliminalTools.TASMod.Demo.DemoRecorder.SimFrame + frameDuration);
             }
 
             Debug.Log(
@@ -64,7 +64,7 @@ public class VoiceOverHasEndedProxyPatch
         {
             return;
         }
-        if (Time.renderedFrameCount >= endFrame)
+        if (SuperliminalTools.TASMod.Demo.DemoRecorder.SimFrame >= endFrame)
         {
             __result = true;
             VoiceOverProxy.VoicelineEndFrames.Remove(__instance.name);

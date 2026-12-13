@@ -80,9 +80,10 @@ class HUDController : MonoBehaviour
     {
         if (_hudText == null) return;
         
-        // Fast-forward: nothing is being drawn, so don't pay for the text rebuild.
+        // Blank fast-forward: nothing is being drawn, so don't pay for the text
+        // rebuild. With the preview the HUD still updates, at the rate cap below.
         var rdc = Visual.RenderDistanceController.Instance;
-        if (rdc != null && rdc.DisableRendering) return;
+        if (rdc != null && rdc.DisableRendering && !rdc.PreviewActive) return;
         
         // Above 1x, cap the canvas rebuild at
         // ~30 Hz of real time so the HUD costs less as the game gets faster
@@ -158,10 +159,26 @@ class HUDController : MonoBehaviour
                 break;
         }
 
-        output += _recorder.State == PlaybackState.Stopped ? "0" : _recorder.CurrentFrame;
-        if (ShowLess) return output + "\n";
-        output += " / " + _recorder.DemoTotalFrames;
-        output += " " + Time.time.ToString("0.00") + " " + Time.renderedFrameCount + "\n";
+        if (_recorder.Frozen)
+            output += "FROZEN  (F5 to unfreeze)\n";
+        if (_recorder.Paused)
+            output += "PAUSED  (P to resume)\n";
+
+        output += "Frame  " + (_recorder.State == PlaybackState.Stopped ? "0" : _recorder.CurrentFrame.ToString());
+        if (!ShowLess) output += " / " + _recorder.DemoTotalFrames;
+        output += "\n";
+
+        // Which script line is producing the current frame (Lua scripts only).
+        if (_recorder.State == PlaybackState.Playing && _recorder.IsLivePlayback)
+            output += "Line   " + (_recorder.LiveWhere ?? "(unknown)") + "\n";
+
+        var hover = TASMod.TraceController.Instance != null ? TASMod.TraceController.Instance.HoverText : null;
+        if (hover != null) output += hover + "\n";
+        var triggerHover = Visual.TriggerVisualizerController.Instance != null ? Visual.TriggerVisualizerController.Instance.HoverText : null;
+        if (triggerHover != null) output += triggerHover + "\n";
+
+        if (ShowLess) return output;
+        output += $"Time   {Time.time:0.00}s  (rendered frame {Time.renderedFrameCount})\n";
 
         return output;
     }
@@ -175,13 +192,13 @@ class HUDController : MonoBehaviour
 
         var moveH = playerInput.GetAxis("Move Horizontal");
         var moveV = playerInput.GetAxis("Move Vertical");
-        output += $"M {moveV:0.000} {moveH:0.000}\n";
+        output += $"Move   fwd {moveV:0.000}  side {moveH:0.000}\n";
 
         var lookH = GameManager.GM.playerInput.GetAxis("Look Horizontal");
         var lookV = GameManager.GM.playerInput.GetAxis("Look Vertical");
-        output += $"L {lookH:000.000} {lookV:000.000}\n";
+        output += $"Look   x {lookH:0.000}  y {lookV:0.000}\n";
 
-        output += "B ";
+        output += "Keys   ";
         if (playerInput.GetButton("Jump")) output += "Jump ";
         if (playerInput.GetButton("Grab")) output += "Grab ";
         if (playerInput.GetButton("Rotate")) output += "Rotate ";
@@ -198,21 +215,21 @@ class HUDController : MonoBehaviour
         if (player == null) return output;
 
         var playerPos = player.transform.position;
-        output += $"P {playerPos.x:0.0000} {playerPos.y:0.0000} {playerPos.z:0.0000}\n";
+        output += $"Pos    {playerPos.x:0.0000} {playerPos.y:0.0000} {playerPos.z:0.0000}\n";
 
         var playerRotH = player.transform.rotation.eulerAngles.y;
         var playerRotV = GameManager.GM.playerCamera.transform.rotation.eulerAngles.x;
-        output += $"R {playerRotH:000.00000} {playerRotV:000.00000}\n";
+        output += $"Facing yaw {playerRotH:0.00000}  pitch {playerRotV:0.00000}\n";
 
         var playerVel = player.GetComponent<CharacterController>().velocity;
         double horizontal = Math.Sqrt((playerVel.x * playerVel.x) + (playerVel.z * playerVel.z));
-        output += $"V {horizontal:0.0000} {playerVel.y:0.0000}\n";
+        output += $"Speed  {horizontal:0.0000}  (vertical {playerVel.y:0.0000})\n";
 
         if (!ShowLess)
-            output += $"V {playerVel.x:0.0000} {playerVel.y:0.0000} {playerVel.z:0.0000}\n";
+            output += $"Vel    {playerVel.x:0.0000} {playerVel.y:0.0000} {playerVel.z:0.0000}\n";
 
         var playerScale = player.transform.localScale.x;
-        output += $"S {playerScale:0.00000}x\n";
+        output += $"Scale  {playerScale:0.00000}x\n";
 
         if (ShowLess)
             return output;
@@ -222,7 +239,7 @@ class HUDController : MonoBehaviour
 
         var isJumping = playerMotor.jumping.jumping;
         var jumpCd = playerMotor.timeOnGroundBeforeCanJump;
-        output += $"\nJ {(playerMotor.grounded ? 1 : 0)} {(isJumping ? 1 : 0)} {jumpCd:0.00}\n";
+        output += $"\nJump   grounded {(playerMotor.grounded ? 1 : 0)}  jumping {(isJumping ? 1 : 0)}  cd {jumpCd:0.00}\n";
 
         var playerMantle = player.GetComponentInChildren<PlayerLerpMantle>();
         if (playerMantle == null) return output;
@@ -244,7 +261,8 @@ class HUDController : MonoBehaviour
 #endif
         var mantleResetCD = Mathf.Max(0.1f - groundedTime, 0f);
 
-        output += $"M {(mantling ? 1 : 0)} {(staying ? 1 : 0)} {(canMantle ? 1 : 0)} {jumpsWithout} {mantleResetCD:0.00}\n";
+        output += $"Mantle active {(mantling ? 1 : 0)}  staying {(staying ? 1 : 0)}  can {(canMantle ? 1 : 0)}\n" +
+                  $"       jumps w/o {jumpsWithout}  cooldown {mantleResetCD:0.00}\n";
 
         return output;
     }
@@ -268,7 +286,7 @@ class HUDController : MonoBehaviour
 
         if (grabbedObject != null)
         {
-            output += $"G {(resizeScript.isGrabbing ? 1 : 0)} {(resizeScript.isReadyToGrab ? 1 : 0)}\n";
+            output += $"Held   grabbing {(resizeScript.isGrabbing ? 1 : 0)}  ready {(resizeScript.isReadyToGrab ? 1 : 0)}\n";
 
             var objectDir = grabbedObject.transform.position - resizeScript.transform.position;
             var objectDistance = objectDir.magnitude;
@@ -291,7 +309,7 @@ class HUDController : MonoBehaviour
                 objectMinScale = objectScale * scaleRatio;
             }
 
-            output += $"S {objectMinScale:0.0000}x {objectScale:0.0000}x";
+            output += $"Size   now {objectScale:0.0000}x  min {objectMinScale:0.0000}x";
 
             if (ShowLess)
             {
@@ -299,13 +317,13 @@ class HUDController : MonoBehaviour
             }
             else
             {
-                output += $" {objectDistance:0.000}\n";
+                output += $"  dist {objectDistance:0.000}\n";
 
                 var objectPos = grabbedObject.transform.position;
-                output += $"P {objectPos.x:0.0000} {objectPos.y:0.0000} {objectPos.z:0.0000}\n";
+                output += $"ObjPos {objectPos.x:0.0000} {objectPos.y:0.0000} {objectPos.z:0.0000}\n";
 
                 var objectRot = grabbedObject.transform.rotation.eulerAngles;
-                output += $"R {objectRot.x:0.0000} {objectRot.y:0.0000} {objectRot.z:0.0000}\n";
+                output += $"ObjRot {objectRot.x:0.0000} {objectRot.y:0.0000} {objectRot.z:0.0000}\n";
             }
 
             if (grabbedObject.GetComponent<Collider>() != null)
@@ -320,7 +338,7 @@ class HUDController : MonoBehaviour
                     Vector3 warpPrediction = player.transform.position + direction * distance;
                     if (distance > 5)
                     {
-                        output += "W " + warpPrediction.x.ToString("0.0") + ", " + warpPrediction.y.ToString("0.0") + ", " + warpPrediction.z.ToString("0.0") + " (" + distance.ToString("0.0") + ")\n";
+                        output += "Warp   " + warpPrediction.x.ToString("0.0") + ", " + warpPrediction.y.ToString("0.0") + ", " + warpPrediction.z.ToString("0.0") + " (" + distance.ToString("0.0") + ")\n";
                     }
                 }
             }

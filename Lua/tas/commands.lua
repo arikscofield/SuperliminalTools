@@ -244,11 +244,35 @@ function Commands.build(sink, game)
     end
 	
 	
-	-- Jump straight to a checkpoint
+	-- Jump straight to a checkpoint. Transform move only: the player is placed on
+	-- the checkpoint after the level has already started. Kept for old scripts;
+	-- prefer start_at_checkpoint(), which matches a real run.
     function tas.warp_to_checkpoint(index)
         need_game()
         game.warp_to_checkpoint(index)
         emit(1)                          -- warp lands at the end of this frame
+        return tas
+    end
+
+	-- Start from a checkpoint the way a full run reaches it: the checkpoint is
+	-- entered exactly as if the player crossed it, then the level resets to it like
+	-- reset_checkpoint(). Use this (sections do) so a skipped-to section plays the
+	-- same as playing up to it and resetting.
+    function tas.start_at_checkpoint(index)
+        need_game()
+        game.start_at_checkpoint(index)
+        emit(1)                          -- the reset lands at the end of this frame
+        return tas
+    end
+
+	-- End the run right here and hold the game still (physics stopped), so you can
+	-- inspect the state: look around, read the HUD, call tas.grabbables() from a
+	-- reload. F5 unfreezes. Anything after this line never runs.
+    function tas.freeze()
+        need_game()
+        assert(not pending_speed and not pending_reset,
+            "freeze: speed()/reset_checkpoint() was called but no frame followed it")
+        coroutine.yield("__freeze")
         return tas
     end
 
@@ -269,6 +293,42 @@ function Commands.build(sink, game)
             emit(1)
         end
 		error("wait_until: predicate never came true within max time frame. (" .. max .. " frames")
+    end
+
+	-- Wait until horizontal speed crosses `value` (units/s), picking the direction
+	-- from the current speed: "wait until I'm up to 5" or "until I've slowed to 1".
+    function tas.wait_until_speed(value, max)
+        need_game()
+        if game.speed() < value then
+            return tas.wait_until(function() return game.speed() >= value end, max)
+        end
+        return tas.wait_until(function() return game.speed() <= value end, max)
+    end
+
+	-- Wait until the held object's scale crosses `value`, direction picked from
+	-- the current scale. Errors if nothing is held.
+    function tas.wait_until_held_scale(value, max)
+        need_game()
+        local cur = game.held_scale()
+        assert(cur ~= -999, "wait_until_held_scale: nothing is held")
+        if cur < value then
+            return tas.wait_until(function() return game.held_scale() >= value end, max)
+        end
+        return tas.wait_until(function()
+            local s = game.held_scale()
+            return s ~= -999 and s <= value
+        end, max)
+    end
+
+	-- Wait until a mantle starts / until the current mantle has finished.
+    function tas.wait_until_mantling(max)
+        need_game()
+        return tas.wait_until(function() return game.is_mantling() end, max)
+    end
+
+    function tas.wait_until_mantle_done(max)
+        need_game()
+        return tas.wait_until(function() return not game.is_mantling() end, max)
     end
 
 	-- Wait until the player is standing on the ground
@@ -613,6 +673,17 @@ function Commands.build(sink, game)
     end
 
     function tas.unlock_look() look_lock = nil; return tas end
+
+	-- Clear every piece of sticky input state: held buttons, held movement and both
+	-- locks. Pending speed()/reset_checkpoint() events are kept. Emits nothing.
+	-- Sections call this at every section start so a section never inherits input
+	-- from the one before it (a skipped-to section has nothing to inherit).
+    function tas.release_all()
+        for name in pairs(held) do held[name] = false end
+        held_move.x, held_move.y = 0, 0
+        move_lock, look_lock = nil, nil
+        return tas
+    end
 	
 	----------------------------------------------- object rotation / spinning
 	
@@ -657,7 +728,7 @@ function Commands.build(sink, game)
         need_game()
         local cur = game.grabbed_yaw()
 		assert(cur ~= -999, "spin_to: nothing is held!")
-        return tas.spin((((yaw or 0) - cur + 180) % 360) - 180, frames, opts)
+        return tas.spin((((yaw or 0) - cur + 180) % 360) - 180, frames, nil, nil, opts)
     end
 
     ---------------------------------------------------------------- Buttons (Jump, Grab)
@@ -755,6 +826,53 @@ function Commands.build(sink, game)
     function tas.player_speed()
         need_game()
         return game.speed()
+    end
+
+    -- Velocity as x, y, z in units/s.
+    function tas.velocity()
+        need_game()
+        return game.velocity()
+    end
+
+    -- Player scale (1 = normal size).
+    function tas.player_scale()
+        need_game()
+        return game.player_scale()
+    end
+
+    -- Held object's scale, or nil when nothing is held.
+    function tas.held_scale()
+        need_game()
+        local s = game.held_scale()
+        if s == -999 then return nil end
+        return s
+    end
+
+    -- Distance from the camera to the held object, or nil when nothing is held.
+    function tas.held_distance()
+        need_game()
+        local d = game.held_distance()
+        if d == -999 then return nil end
+        return d
+    end
+
+    -- Held object's world position as x, y, z, or nil when nothing is held.
+    function tas.held_pos()
+        need_game()
+        if not game.is_grabbing() then return nil end
+        return game.held_pos()
+    end
+
+    -- True while a mantle is lifting the player onto a ledge.
+    function tas.is_mantling()
+        need_game()
+        return game.is_mantling()
+    end
+
+    -- How many checkpoints the current level has.
+    function tas.checkpoint_count()
+        need_game()
+        return game.checkpoint_count()
     end
 
     -- True while something is in hand.

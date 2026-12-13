@@ -18,7 +18,7 @@ internal static class TASInput
     internal static bool GetButton(string actionName, bool originalResult)
     {
         if (Bench.Active) Bench.InputPolls++;
-        if (blockAllInput) return false;
+        if (blockAllInput || IsCaptured(actionName)) return false;
 
         return passthrough || !DemoActions.Buttons.Contains(actionName)
             ? originalResult
@@ -27,7 +27,7 @@ internal static class TASInput
     internal static bool GetButtonDown(string actionName, bool originalResult)
     {
         if (Bench.Active) Bench.InputPolls++;
-        if (blockAllInput) return false;
+        if (blockAllInput || IsCaptured(actionName)) return false;
 
         if (actionName == "Pause" && disablePause)
             return false;
@@ -40,17 +40,38 @@ internal static class TASInput
     internal static bool GetButtonUp(string actionName, bool originalResult)
     {
         if (Bench.Active) Bench.InputPolls++;
-        if (blockAllInput) return false;
+        if (blockAllInput || IsCaptured(actionName)) return false;
 
         return passthrough || !DemoActions.Buttons.Contains(actionName)
             ? originalResult
             : recording.GetRecordedButtonUp(actionName);
     }
 
+    // Real (un-overridden) mouse look this frame, for the free camera.
+    private static float _realLookH, _realLookV;
+    private static int _realLookFrame = -1;
+    internal static float RealLookH => _realLookFrame == UnityEngine.Time.frameCount ? _realLookH : 0f;
+    internal static float RealLookV => _realLookFrame == UnityEngine.Time.frameCount ? _realLookV : 0f;
+
+    // Game input reads idle while the console or the free camera has the keyboard
+    // (only when the player is live; playback ignores real input anyway).
+    // The console takes everything. The free camera takes only the player's own
+    // controls (the demo columns), so Pause / menu actions still work: Esc opens and
+    // closes the pause menu as usual.
+    private static bool IsCaptured(string actionName)
+    {
+        if (!passthrough) return false;
+        if (TASConsole.CapturingInput) return true;
+        return FreeCamController.Active
+            && (DemoActions.Buttons.Contains(actionName) || DemoActions.Axes.Contains(actionName));
+    }
+
     internal static float GetAxis(string actionName, float originalResult)
     {
         if (Bench.Active) Bench.InputPolls++;
-        if (blockAllInput) return 0f;
+        if (actionName == "Look Horizontal") { _realLookH = originalResult; _realLookFrame = UnityEngine.Time.frameCount; }
+        else if (actionName == "Look Vertical") { _realLookV = originalResult; _realLookFrame = UnityEngine.Time.frameCount; }
+        if (blockAllInput || IsCaptured(actionName)) return 0f;
 
         return passthrough || !DemoActions.Axes.Contains(actionName)
             ? originalResult

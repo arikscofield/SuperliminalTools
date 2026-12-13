@@ -46,6 +46,16 @@ class ColliderVisualizerController : MonoBehaviour
         ShowColliders = enabled;
     }
 
+#if LEGACY
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]   // managed enum parameter
+#endif
+    private void Add(GameObject go, ColliderVisualizer.Part kind)
+    {
+        var v = go.AddComponent<ColliderVisualizer>();
+        v.Kind = kind;
+        _colliders.Add(v);
+    }
+
     private void OnLoadScene(Scene scene, LoadSceneMode loadSceneMode)
     {
         _colliders.Clear();
@@ -54,13 +64,13 @@ class ColliderVisualizerController : MonoBehaviour
 
         if (player != null && player.GetComponent<ColliderVisualizer>() == null)
         {
-            _colliders.Add(player.AddComponent<ColliderVisualizer>());
+            Add(player, ColliderVisualizer.Part.PlayerCapsule);
 
             var lerpMantle = player.GetComponentInChildren<PlayerLerpMantle>();
             if (lerpMantle != null)
             {
-                _colliders.Add(lerpMantle.gameObject.AddComponent<ColliderVisualizer>());
-                _colliders.Add(lerpMantle.transform.parent.gameObject.AddComponent<ColliderVisualizer>());
+                Add(lerpMantle.gameObject, ColliderVisualizer.Part.MantleCheck);
+                Add(lerpMantle.transform.parent.gameObject, ColliderVisualizer.Part.MantleSpace);
             }
 
             SetCollidersVisible(ShowColliders);

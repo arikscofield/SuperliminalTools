@@ -39,6 +39,8 @@
       <V1StageRoot>$(StagingRoot)1.0.2019.11.12\</V1StageRoot>
       <V1Zip>$(ReleaseOut)1.0.2019.11.12.superliminaltools.$(PackageVersion).zip</V1Zip>
     </PropertyGroup>
+    <Error Condition="!Exists('$(V1Base)')" Text="Missing $(V1Base): the release zip would have no BepInEx. Put the BepInEx base install for this version there (see README, Building)." />
+    <Error Condition="!Exists('$(RepoRoot)CPUDeterminism\SuperliminalDeterminism.dll')" Text="Missing CPUDeterminism\SuperliminalDeterminism.dll (build it with CPUDeterminism\build.cmd)." />
     <RemoveDir Directories="$(V1StageRoot)" />
     <MakeDir Directories="$(V1Stage)" />
     <ItemGroup>
@@ -69,6 +71,8 @@
       <V2StageRoot>$(StagingRoot)1.10.2020.7.6\</V2StageRoot>
       <V2Zip>$(ReleaseOut)1.10.2020.7.6.superliminaltools.$(PackageVersion).zip</V2Zip>
     </PropertyGroup>
+    <Error Condition="!Exists('$(V2Base)')" Text="Missing $(V2Base): the release zip would have no BepInEx. Put the BepInEx base install for this version there (see README, Building)." />
+    <Error Condition="!Exists('$(RepoRoot)CPUDeterminism\SuperliminalDeterminism.dll')" Text="Missing CPUDeterminism\SuperliminalDeterminism.dll (build it with CPUDeterminism\build.cmd)." />
     <RemoveDir Directories="$(V2StageRoot)" />
     <MakeDir Directories="$(V2Stage)" />
     <ItemGroup>
@@ -108,6 +112,8 @@
       <V3StageRoot>$(StagingRoot)1.10.2020.12.10\</V3StageRoot>
       <V3Zip>$(ReleaseOut)1.10.2020.12.10.superliminaltools.$(PackageVersion).zip</V3Zip>
     </PropertyGroup>
+    <Error Condition="!Exists('$(V3Base)')" Text="Missing $(V3Base): the release zip would have no BepInEx. Put the BepInEx base install for this version there (see README, Building)." />
+    <Error Condition="!Exists('$(RepoRoot)CPUDeterminism\SuperliminalDeterminism.dll')" Text="Missing CPUDeterminism\SuperliminalDeterminism.dll (build it with CPUDeterminism\build.cmd)." />
     <RemoveDir Directories="$(V3StageRoot)" />
     <MakeDir Directories="$(V3Stage)" />
     <ItemGroup>
@@ -138,6 +144,8 @@
       <V4StageRoot>$(StagingRoot)1.10.2023.2.17\</V4StageRoot>
       <V4Zip>$(ReleaseOut)1.10.2023.2.17.superliminaltools.$(PackageVersion).zip</V4Zip>
     </PropertyGroup>
+    <Error Condition="!Exists('$(V4Base)')" Text="Missing $(V4Base): the release zip would have no BepInEx. Put the BepInEx base install for this version there (see README, Building)." />
+    <Error Condition="!Exists('$(RepoRoot)CPUDeterminism\SuperliminalDeterminism.dll')" Text="Missing CPUDeterminism\SuperliminalDeterminism.dll (build it with CPUDeterminism\build.cmd)." />
     <RemoveDir Directories="$(V4StageRoot)" />
     <MakeDir Directories="$(V4Stage)" />
     <ItemGroup>
@@ -161,5 +169,37 @@
                   Overwrite="true" />
 
     <Message Importance="High" Text="Packaged Modern versions: $(V3Zip), $(V4Zip)" />
+  </Target>
+
+  <!-- Optional dev deploy: after every build, copy the plugin and the Lua library into
+       a game folder, so the cycle is build, then launch the game. Set GameDir per
+       version in a Deploy.props next to this file (gitignored), for example:
+
+         <Project><PropertyGroup>
+           <GameDir Condition="'$(GameVersion)' == '1.10.2023.2.17'">C:\Games\Superliminal 2023</GameDir>
+         </PropertyGroup></Project>
+
+       The game folder needs a release installed once first (BepInEx, MoonSharp);
+       this only refreshes our own files. Close the game first, or the copy fails
+       because the plugin DLL is locked. -->
+  <Import Project="$(MSBuildThisFileDirectory)Deploy.props" Condition="Exists('$(MSBuildThisFileDirectory)Deploy.props')" />
+
+  <Target Name="DeployToGame" AfterTargets="Build" Condition="'$(GameDir)' != ''">
+    <PropertyGroup>
+      <_GameDir>$(GameDir.Trim().TrimEnd('\').TrimEnd('/'))</_GameDir>
+      <!-- Building under WSL: a Windows path like D:\Games\X is /mnt/d/Games/X there. -->
+      <_GameDir Condition="!$([MSBuild]::IsOSPlatform('Windows')) AND $([System.Text.RegularExpressions.Regex]::IsMatch('$(_GameDir)', '^[A-Za-z]:[\\/]'))">/mnt/$(_GameDir.Substring(0,1).ToLowerInvariant())/$(_GameDir.Substring(3).Replace('\','/'))</_GameDir>
+      <_PluginDir>$(_GameDir)/BepInEx/plugins/SuperliminalTools/</_PluginDir>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_GameDir)/BepInEx')" Text="No BepInEx folder in '$(_GameDir)' (GameDir for $(GameVersion) in Deploy.props). Install a release there first." />
+    <ItemGroup>
+      <_DeployFiles Include="$(TargetPath);$(TargetDir)$(TargetName).pdb" />
+      <_DeployFiles Include="$(MSBuildThisFileDirectory)CPUDeterminism\SuperliminalDeterminism.dll" Condition="Exists('$(MSBuildThisFileDirectory)CPUDeterminism\SuperliminalDeterminism.dll')" />
+      <_DeployLua Include="$(MSBuildThisFileDirectory)Lua\tas\**\*.lua" />
+    </ItemGroup>
+    <!-- Few retries: a failed copy almost always means the game is running and has the DLL locked. -->
+    <Copy SourceFiles="@(_DeployFiles)" DestinationFolder="$(_PluginDir)" SkipUnchangedFiles="true" Retries="1" RetryDelayMilliseconds="500" />
+    <Copy SourceFiles="@(_DeployLua)" DestinationFiles="@(_DeployLua->'$(_GameDir)/demos/tas/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Retries="1" RetryDelayMilliseconds="500" />
+    <Message Importance="High" Text="Deployed $(TargetFileName) to $(_GameDir)" />
   </Target>
 </Project>

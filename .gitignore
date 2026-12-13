@@ -23,13 +23,30 @@ bld/
 
 
 /Staging
-/PackageBase
+
+# PackageBase/<version>/ is the BepInEx base each release zip is built from. The
+# BepInEx and .NET runtime binaries (~200 MB) stay out of git; the small files we
+# wrote or changed (launchers, configs) are tracked so they aren't lost.
+/PackageBase/**
+!/PackageBase/*/
+!/PackageBase/*/*.bat
+!/PackageBase/*/doorstop_config.ini
+!/PackageBase/*/.doorstop_version
+!/PackageBase/*/BepInEx/
+!/PackageBase/*/BepInEx/config/
+!/PackageBase/*/BepInEx/config/*.cfg
 
 /GameLibs/**
 !/GameLibs/
 !/GameLibs/*/
 !/GameLibs/**/.gitkeep
 *.dll
+# Prebuilt so Release builds don't need a C++ toolchain; rebuild it with build.cmd
+# whenever determinism.cpp changes.
+!/CPUDeterminism/SuperliminalDeterminism.dll
+# Local per-machine game folders for the post-build deploy (see README)
+/Deploy.props
 *.db
 
 .idea/
+.venv-container/

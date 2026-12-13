@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using MoonSharp.Interpreter;
+using MoonSharp.Interpreter.Debugging;
 using UnityEngine;
 
 namespace SuperliminalTools.TASMod.Live;
@@ -19,15 +20,21 @@ public sealed class LiveScript
 
     // A minimal require backed by modules we preload from C#. Avoids MoonSharp's
     // module-path resolution entirely (it doesn't do the init.lua convention).
+    // Anything that isn't a preloaded tas module is looked up next to the user
+    // script by __tas_load_module ("foo.bar" -> <scriptDir>/foo/bar.lua).
     private const string RequireBootstrap = @"
         local __loaded = {}
         function require(name)
           local c = __loaded[name]; if c ~= nil then return c end
           local loader = __modules[name]
+          if loader == nil then loader = __tas_load_module(name) end
           if loader == nil then error('module not found: ' .. tostring(name)) end
           local m = loader(); if m == nil then m = true end
           __loaded[name] = m; return m
         end";
+
+    // Yielded by tas.freeze() instead of a frame: end the run and hold the game still.
+    private const string FreezeSignal = "__freeze";
 
     private readonly Script _script;
     private readonly DynValue _co;
@@ -41,6 +48,9 @@ public sealed class LiveScript
     public int FrameCount { get; private set; }
     public float? Speed { get; private set; }
     public bool Reset { get; private set; }
+    public bool FreezeRequested { get; private set; }
+
+    private readonly string _scriptDir;
 
     static LiveScript()
     {
@@ -53,6 +63,7 @@ public sealed class LiveScript
         foreach (var b in ButtonNames) { _cur[b] = false; _prev[b] = false; }
         
         var scriptDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath));
+        _scriptDir = scriptDir;
         
         _script = new Script(CoreModules.Preset_SoftSandbox);
         _script.Options.DebugPrint = s => Debug.Log("[TAS] " + s);
@@ -68,6 +79,21 @@ public sealed class LiveScript
             Debug.Log("[TAS] wrote " + full);
             return DynValue.NewString(full);
         });
+        // Read a text file (relative to the script's folder); nil if it doesn't exist.
+        _script.Globals["__tas_read"] = DynValue.NewCallback((ctx, args) =>
+        {
+            var path = args[0].CastToString();
+            var full = Path.IsPathRooted(path) ? path : Path.Combine(scriptDir, path);
+            return File.Exists(full) ? DynValue.NewString(File.ReadAllText(full)) : DynValue.Nil;
+        });
+        // "file:line" of the user code currently running (see Where()).
+        _script.Globals["__tas_where"] = DynValue.NewCallback((ctx, args) =>
+        {
+            var w = Where();
+            return w != null ? DynValue.NewString(w) : DynValue.Nil;
+        });
+        _script.Globals["__tas_load_module"] = DynValue.NewCallback((ctx, args) => LoadUserModule(args[0].CastToString()));
+        _script.Globals["__tas_script_name"] = Path.GetFileNameWithoutExtension(scriptPath);
 
         PreloadTasModules(scriptsRoot);
         _script.DoString(RequireBootstrap);
@@ -124,6 +150,82 @@ public sealed class LiveScript
     }
     
     /// <summary>
+    /// Compiles a user module from the script's folder, for require("name").
+    /// Dots map to folders, like stock Lua. Returns nil when there is no such file
+    /// so require can report "module not found".
+    /// </summary>
+    private DynValue LoadUserModule(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return DynValue.Nil;
+        var rel = name.Replace('.', Path.DirectorySeparatorChar) + ".lua";
+        var full = Path.Combine(_scriptDir, rel);
+        if (!File.Exists(full)) return DynValue.Nil;
+        return _script.LoadString(File.ReadAllText(full), null, name);
+    }
+
+    // MoonSharp's call stack only records a source location for a few frames: each
+    // frame's CallingSourceRef is taken from the instruction *after* the call, which
+    // usually has none. Every frame does carry its return address, though, and the
+    // instruction just before it -- the call itself -- maps to the calling line. The
+    // bytecode is internal, so it is read by reflection (same MoonSharp 2.0.0 DLL on
+    // every game version).
+    private static readonly System.Reflection.FieldInfo ByteCodeField =
+        typeof(Script).GetField("m_ByteCode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+    private static System.Reflection.FieldInfo _sourceRefField;
+    private System.Collections.IList _code;
+
+    private SourceRef SourceRefAt(int ip)
+    {
+        if (_code == null)
+        {
+            var bc = ByteCodeField?.GetValue(_script);
+            _code = bc?.GetType().GetField("Code")?.GetValue(bc) as System.Collections.IList;
+            if (_code == null) return null;
+        }
+
+        // Scan back a few instructions: not every instruction carries a source ref.
+        for (int i = Math.Min(ip, _code.Count - 1); i >= 0 && i > ip - 8; i--)
+        {
+            var ins = _code[i];
+            _sourceRefField ??= ins.GetType().GetField("SourceCodeRef",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (_sourceRefField?.GetValue(ins) is SourceRef r && !r.IsClrLocation) return r;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Where in the user's own code the script is right now, as "chunk:line": the
+    /// innermost call site outside the tas library (chunks named "tas" / "tas.*").
+    /// Works whether the coroutine is suspended (between frames) or running (inside
+    /// a callback such as __tas_where).
+    /// </summary>
+    public string Where()
+    {
+        try
+        {
+            foreach (var item in _co.Coroutine.GetStackTrace(0))
+            {
+                // The return address points into the *caller's* code, so this is the
+                // line in the caller that made the call.
+                if (item.RetAddress <= 0) continue;
+                var loc = SourceRefAt(item.RetAddress - 1);
+                if (loc == null) continue;
+                var src = _script.GetSourceCode(loc.SourceIdx);
+                if (src == null) continue;
+                var name = src.Name;
+                if (name == "tas" || name.StartsWith("tas.")) continue;
+                return $"{name}:{loc.FromLine}";
+            }
+        }
+        catch (Exception)
+        {
+            // Stack inspection is diagnostics only; never let it break a run.
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Runs the script's __tas_autosave hook if it registered one (tas.record).
     /// Safe to call while the coroutine is suspended -- this is a separate call.
     /// </summary>
@@ -166,6 +268,15 @@ public sealed class LiveScript
             Finished = true;
             foreach (var a in AxisNames) _axis[a] = 0f;   // don't let the last
             foreach (var b in ButtonNames) _cur[b] = false; // frame's input leak
+            return;
+        }
+
+        if (frame.Type == DataType.String && frame.String == FreezeSignal)
+        {
+            FreezeRequested = true;
+            Finished = true;
+            foreach (var a in AxisNames) _axis[a] = 0f;
+            foreach (var b in ButtonNames) _cur[b] = false;
             return;
         }
 

@@ -26,18 +26,22 @@ function RecordSink:push(frame, n)
   -- the live inner sink yields (suspends) mid-push, so capture before forwarding.
   local snap = {}
   for _, col in ipairs(Frame.COLUMNS) do snap[col] = frame[col] end
-  self.rows[#self.rows + 1] = { f = snap, n = n }
+  -- One push comes from one tas.* call, so every frame in it shares a source line.
+  local where = __tas_where and __tas_where() or nil
+  self.rows[#self.rows + 1] = { f = snap, n = n, where = where }
   if self.inner then self.inner:push(frame, n) end
 end
 
--- Exact offline demo, identical to what an offline CsvSink run would save.
+-- Exact offline demo, identical to what an offline CsvSink run would save, plus a
+-- trailing "Source" column naming the script line that produced each frame (the
+-- mod's CSV reader ignores extra columns).
 function RecordSink:to_csv()
   local out = {}
   if self.level then out[#out+1] = "Level: " .. self.level end
   if self.checkpoint and self.checkpoint >= 0 then
     out[#out+1] = "Checkpoint: " .. tostring(self.checkpoint)
   end
-  out[#out+1] = table.concat(Frame.COLUMNS, ",")
+  out[#out+1] = table.concat(Frame.COLUMNS, ",") .. ",Source"
   for _, r in ipairs(self.rows) do
     local f, cells = r.f, {}
     for _, a in ipairs(Frame.AXES) do cells[#cells+1] = num(f[a]) end
@@ -45,6 +49,7 @@ function RecordSink:to_csv()
     cells[#cells+1] = bit(f[Frame.RESET])
     local sp = f[Frame.SPEED]
     cells[#cells+1] = sp and (num(sp) .. "x") or ""
+    cells[#cells+1] = r.where or ""
     local line = table.concat(cells, ",")
     for _ = 1, r.n do out[#out+1] = line end   -- expand run length
   end
@@ -67,7 +72,9 @@ function RecordSink:to_script()
     end
     if f[Frame.RESET] then parts[#parts+1] = string.format("[%q]=true", Frame.RESET) end
     if f[Frame.SPEED] then parts[#parts+1] = string.format("[%q]=%s", Frame.SPEED, num(f[Frame.SPEED])) end
-    out[#out+1] = string.format("tas.frame({%s}, %d)", table.concat(parts, ", "), r.n)
+    local line = string.format("tas.frame({%s}, %d)", table.concat(parts, ", "), r.n)
+    if r.where then line = line .. "   -- " .. r.where end
+    out[#out+1] = line
   end
   out[#out+1] = "tas.save(...)   -- pass an output path"
   return table.concat(out, "\n") .. "\n"

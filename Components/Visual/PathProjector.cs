@@ -41,7 +41,7 @@ public class PathProjector : MonoBehaviour
         // Create capsule primitive
         visualCapsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
         visualCapsule.name = "PathProjector_Visual";
-        visualCapsule.layer = LayerMask.NameToLayer("NoClipCamera");
+        visualCapsule.layer = GizmoVisibilityController.VisualLayer;
 
         // Remove collider
         var col = visualCapsule.GetComponent<Collider>();
@@ -52,15 +52,17 @@ public class PathProjector : MonoBehaviour
         capsuleRenderer = visualCapsule.GetComponent<MeshRenderer>();
 
         capsuleRenderer.sharedMaterial = visualizationMaterial;
+        capsuleRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        capsuleRenderer.receiveShadows = false;
     }
 
     void Update()
     {
         if (characterController == null) return;
         
-        // The visual lives on the NoClipCamera layer, which is culled unless gizmos are on
+        // Hidden (and no raycasts) unless its toggle is on
         var gizmos = GizmoVisibilityController.Instance;
-        if (gizmos == null || !gizmos.ShowGizmos)
+        if (gizmos == null || !gizmos.ShowPathProjector)
         {
             if (capsuleRenderer != null && capsuleRenderer.enabled) capsuleRenderer.enabled = false;
             hasHit = false;

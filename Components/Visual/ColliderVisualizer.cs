@@ -4,19 +4,33 @@ namespace SuperliminalTools.Components.Visual;
 
 /// <summary>
 /// This component can be added to a game object with a box- or capsule-collider
-/// to create a visual representation "gizmo" that is only visible to the NoClip camera
+/// to create a visual representation "gizmo". It is shown only while its part's toggle
+/// is on (see LateUpdate); see GizmoVisibilityController.VisualLayer for the layer.
 /// </summary>
 public class ColliderVisualizer : MonoBehaviour
 {
 #if LEGACY
     public ColliderVisualizer(System.IntPtr ptr) : base(ptr) { }
 #endif
+    /// <summary>Which player collider this is; each has its own visibility toggle.</summary>
+    public enum Part { PlayerCapsule, MantleCheck, MantleSpace }
+
+    public Part Kind;
+
     private GameObject _visualObj;
     private float _visualAlpha = 0.2f;
 
     private void Awake()
     {
         GenerateColliderVisualization();
+    }
+
+    // Shown only when this part's toggle is on (the layer may be visible for other parts).
+    private void LateUpdate()
+    {
+        var g = GizmoVisibilityController.Instance;
+        bool show = g != null && g.IsShown(Kind);
+        if (_visualObj != null && _visualObj.activeSelf != show) _visualObj.SetActive(show);
     }
 
     public void GenerateColliderVisualization()
@@ -55,7 +69,7 @@ public class ColliderVisualizer : MonoBehaviour
         GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
         box.name = "BoxCollider Visualization";
         box.transform.SetParent(transform, false);
-        box.layer = LayerMask.NameToLayer("NoClipCamera");
+        box.layer = GizmoVisibilityController.VisualLayer;
 
         // Match the collider's center and size
         box.transform.localPosition = boxCollider.center;
@@ -79,7 +93,7 @@ public class ColliderVisualizer : MonoBehaviour
         GameObject capsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
         capsule.name = "CapsuleCollider Visualization";
         capsule.transform.SetParent(transform, false);
-        capsule.layer = LayerMask.NameToLayer("NoClipCamera");
+        capsule.layer = GizmoVisibilityController.VisualLayer;
 
         // Unity's default capsule primitive:
         // - Height: 2 units
@@ -136,7 +150,7 @@ public class ColliderVisualizer : MonoBehaviour
         GameObject capsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
         capsule.name = "CharacterController Visualization";
         capsule.transform.SetParent(transform, false);
-        capsule.layer = LayerMask.NameToLayer("NoClipCamera");
+        capsule.layer = GizmoVisibilityController.VisualLayer;
 
         // CharacterController is always oriented along the Y-axis
         // Unity's default capsule primitive:
@@ -178,6 +192,8 @@ public class ColliderVisualizer : MonoBehaviour
             color.a = _visualAlpha;
             var mat = Utility.GetTransparentMaterial(color);
             renderer.sharedMaterial = mat;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
         }
     }
 

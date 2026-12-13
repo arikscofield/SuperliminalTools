@@ -37,7 +37,19 @@ public sealed class DemoRecorder : MonoBehaviour
     public static DemoRecorder Instance { get; private set; }
 
     public PlaybackState State => _recording ? PlaybackState.Recording : _playingBack ? PlaybackState.Playing : PlaybackState.Stopped;
-    public int CurrentFrame => Time.renderedFrameCount - _demoStartFrame;
+    public int CurrentFrame => SimFrame - _demoStartFrame;
+
+    /// <summary>
+    /// Rendered frames minus frames spent paused: the frame clock the simulation
+    /// sees. Everything frame-counted during a run (demo frame, frame-timed voice
+    /// lines) uses this, so pausing doesn't shift anything.
+    /// </summary>
+    public static int SimFrame => Time.renderedFrameCount - _pausedFrames;
+    private static int _pausedFrames;
+
+    /// <summary>Playback paused mid-run (P / console 'pause').</summary>
+    public bool Paused { get; private set; }
+    private float _pauseSavedTimeScale = 1f;
     public int DemoTotalFrames => _data.FrameCount;
 
     private int _demoStartFrame;
@@ -47,6 +59,12 @@ public sealed class DemoRecorder : MonoBehaviour
     private bool _lastUpdateWasFixed;
     private bool _needsCheckpointReset;
     private int _pendingCheckpointWarp = -1;
+    private int _pendingCheckpointStart = -1;
+
+    // Set when a live script ends with tas.freeze(): the game sits at timeScale 0
+    // until F5 (or a reload) releases it.
+    private bool _frozen;
+    public bool Frozen => _frozen;
 
     // Available playback speeds in FPS (base game is 50 FPS)
     private static readonly int[] PlaybackSpeeds = { 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000 };
@@ -69,6 +87,19 @@ public sealed class DemoRecorder : MonoBehaviour
     /// no scene reload. Applied at the end of the current frame, like the reset.</summary>
     public void RequestCheckpointWarp(int index) => _pendingCheckpointWarp = index;
 
+    /// <summary>Queue a start from a checkpoint through the game's own reset path:
+    /// the checkpoint is "entered" exactly as if the player crossed it, then the
+    /// level reloads to it like a normal Reset Checkpoint. Applied at the end of the
+    /// current frame. This is what makes a skipped-to section match a full run.</summary>
+    public void RequestCheckpointStart(int index) => _pendingCheckpointStart = index;
+
+    /// <summary>The Lua source location ("file:line") that produced the current
+    /// live frame, or null when no live script is running.</summary>
+    public string LiveWhere => _live?.Where();
+
+    /// <summary>True while a Lua script (not a CSV demo) is playing.</summary>
+    public bool IsLivePlayback => _playingBack && _live != null;
+
     private void Awake()
     {
         _fileDialog = new DemoFileDialog();
@@ -77,6 +108,7 @@ public sealed class DemoRecorder : MonoBehaviour
         DemoRecorder.Instance = this;
 
         Bench.ArmFromCommandLine();
+        ScriptProfiler.InstallFromCommandLine();
 
         Application.targetFrameRate = 50;
 #if LEGACY
@@ -88,6 +120,15 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void Update()
     {
+        if (Paused)
+        {
+            // No physics step happens while paused, so the 1:1 check is off and the
+            // frame doesn't count towards the run.
+            _pausedFrames++;
+            _lastUpdateWasFixed = false;
+            CheckForFileChanges();
+            return;
+        }
         if (!_lastUpdateWasFixed && Time.timeSinceLevelLoad > float.Epsilon)
         {
             if (_recording || _playingBack)
@@ -127,7 +168,7 @@ public sealed class DemoRecorder : MonoBehaviour
         {
             _data.RecordFrameFrom(GameManager.GM.playerInput);
         }
-        else if (_playingBack)
+        else if (_playingBack && !Paused)   // paused frames repeat the same demo frame: process it once
         {
 #if DEBUG_PROBES
             DesyncLog.Frame(CurrentFrame);
@@ -145,7 +186,12 @@ public sealed class DemoRecorder : MonoBehaviour
                     _customSpeedMultiplier = _live.Speed.Value;
                     ApplySpeed(_live.Speed.Value);
                 }
-                if (_live.Finished) StopPlayback();
+                if (_live.Finished)
+                {
+                    bool freeze = _live.FreezeRequested;
+                    StopPlayback();
+                    if (freeze) Freeze();
+                }
             }
             else
             {
@@ -176,6 +222,13 @@ public sealed class DemoRecorder : MonoBehaviour
             ResetToCheckpoint();
         }
         
+        if (_pendingCheckpointStart >= 0)
+        {
+            var idx = _pendingCheckpointStart;
+            _pendingCheckpointStart = -1;
+            StartFromCheckpoint(idx);
+        }
+
         if (_pendingCheckpointWarp >= 0)
         {
             var idx = _pendingCheckpointWarp;
@@ -188,6 +241,11 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void HandleHotkeys()
     {
+        if (TASConsole.IsOpen) return;   // keys are being typed into the console
+        // The tools menu owns the F-keys, but P and the speed keys don't clash with it.
+        if (_playingBack && Input.GetKeyDown(KeyCode.P)) TogglePause();
+        HandleSpeedHotkeys();
+        if (TASModController.HotkeysCaptured) return;
 #if DEBUG_PROBES
         if (Input.GetKeyDown(KeyCode.F8)) SuperliminalToolsPlugin.DumpDeterminismHits();
 #endif
@@ -201,6 +259,10 @@ public sealed class DemoRecorder : MonoBehaviour
         {
             if (Input.GetKeyDown(KeyCode.F5)) StopPlayback();
         }
+        else if (_frozen)
+        {
+            if (Input.GetKeyDown(KeyCode.F5)) Unfreeze();
+        }
         else
         {
             if (Input.GetKeyDown(KeyCode.F5)) StartPlayback();
@@ -209,7 +271,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
 
 #if DEBUG_PROBES
-            if (Input.GetKeyDown(KeyCode.F9)) PhysicsProbe.Run();
+            if (Input.GetKeyDown(KeyCode.F10)) PhysicsProbe.Run();
 #endif
 
             if (Input.GetKeyDown(KeyCode.F12))
@@ -222,7 +284,10 @@ public sealed class DemoRecorder : MonoBehaviour
                 WithUnlockedCursor(() => OpenDemo());
             }
         }
+    }
 
+    private void HandleSpeedHotkeys()
+    {
         if (Input.GetKeyDown(KeyCode.RightBracket) || Input.GetKeyDown(KeyCode.Equals))
         {
             IncreasePlaybackSpeed();
@@ -234,7 +299,7 @@ public sealed class DemoRecorder : MonoBehaviour
         }
     }
 
-    private static void WithUnlockedCursor(Action action)
+    internal static void WithUnlockedCursor(Action action)
     {
         var previousLockState = Cursor.lockState;
         Cursor.lockState = CursorLockMode.None;
@@ -250,7 +315,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
     #region Recording / Playback
 
-    private void StartRecording()
+    internal void StartRecording()
     {
         if (_recording || _playingBack || _resetting) return;
 
@@ -264,14 +329,14 @@ public sealed class DemoRecorder : MonoBehaviour
 
             _recording = true;
             _playingBack = false;
-            _demoStartFrame = Time.renderedFrameCount;
+            _demoStartFrame = SimFrame;
 
             TASInput.disablePause = true;
             TASInput.StopPlayback();
         }));
     }
 
-    private void StartRecordingFromCheckpoint()
+    internal void StartRecordingFromCheckpoint()
     {
         if (_recording || _playingBack || _resetting) return;
 
@@ -293,7 +358,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
             _recording = true;
             _playingBack = false;
-            _demoStartFrame = Time.renderedFrameCount;
+            _demoStartFrame = SimFrame;
 
             TASInput.disablePause = true;
             TASInput.StopPlayback();
@@ -303,7 +368,7 @@ public sealed class DemoRecorder : MonoBehaviour
     }
 
 
-    private void StopRecording()
+    internal void StopRecording()
     {
         TASInput.disablePause = false;
         _playbackSpeedIndex = 5;
@@ -324,7 +389,7 @@ public sealed class DemoRecorder : MonoBehaviour
         _data.SetCheckpointReset(CurrentFrame, true);
     }
 
-    private void StartPlayback()
+    internal void StartPlayback()
     {
         if (_recording || _playingBack || _resetting) return;
 
@@ -359,7 +424,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
             _recording = false;
             _playingBack = true;
-            _demoStartFrame = Time.renderedFrameCount;
+            _demoStartFrame = SimFrame;
 
             TASInput.disablePause = true;
             TASInput.StartPlayback(this);
@@ -368,8 +433,9 @@ public sealed class DemoRecorder : MonoBehaviour
         }));
     }
 
-    private void StopPlayback()
+    internal void StopPlayback()
     {
+        if (Paused) { Paused = false; Time.timeScale = _pauseSavedTimeScale; }
 #if DEBUG_PROBES
         DesyncLog.Stop();
 #endif
@@ -436,7 +502,26 @@ public sealed class DemoRecorder : MonoBehaviour
         }
     }
 
-    private void IncreasePlaybackSpeed()
+    /// <summary>
+    /// Holds the game still where a live script ended (tas.freeze()). Physics stops
+    /// at timeScale 0; Update keeps running, so the mouse can still look around and
+    /// the HUD stays live. Nothing here touches the run itself -- it has already ended.
+    /// </summary>
+    private void Freeze()
+    {
+        _frozen = true;
+        Time.timeScale = 0f;
+        Debug.Log($"[TAS] frozen at the end of the script. F5 to unfreeze.");
+    }
+
+    internal void Unfreeze()
+    {
+        if (!_frozen) return;
+        _frozen = false;
+        Time.timeScale = 1f;
+    }
+
+    internal void IncreasePlaybackSpeed()
     {
         _playbackSpeedIndex++;
         if (_playbackSpeedIndex >= PlaybackSpeeds.Length)
@@ -446,7 +531,7 @@ public sealed class DemoRecorder : MonoBehaviour
         ApplyPlaybackSpeed();
     }
 
-    private void DecreasePlaybackSpeed()
+    internal void DecreasePlaybackSpeed()
     {
         _playbackSpeedIndex--;
         if (_playbackSpeedIndex < 0)
@@ -456,27 +541,69 @@ public sealed class DemoRecorder : MonoBehaviour
         ApplyPlaybackSpeed();
     }
 
+    /// <summary>
+    /// Pause or resume playback mid-run. Time stops (timeScale 0, so no physics step)
+    /// and the demo frame doesn't advance; held buttons and move axes stay as they
+    /// were. While paused the game renders normally at 50 FPS, even if playback was
+    /// in fast-forward, so you can look around with the free camera.
+    /// </summary>
+    internal void TogglePause()
+    {
+        if (Paused)
+        {
+            Paused = false;
+            Time.timeScale = _pauseSavedTimeScale;
+            ApplyPlaybackSpeed();
+        }
+        else if (_playingBack)
+        {
+            Paused = true;
+            _pauseSavedTimeScale = Time.timeScale;
+            Time.timeScale = 0f;
+            Application.targetFrameRate = 50;
+            Components.Visual.RenderDistanceController.Instance.SetFastForward(false, false);
+        }
+    }
+
+    /// <summary>Console: set an exact playback multiplier (e.g. 3 = 3x).</summary>
+    internal void SetCustomSpeed(float multiplier)
+    {
+        _usingCustomSpeed = true;
+        _customSpeedMultiplier = Mathf.Max(0.02f, multiplier);
+        ApplyPlaybackSpeed();
+    }
+
     private void ApplyPlaybackSpeed()
     {
         ApplySpeed(_usingCustomSpeed ? _customSpeedMultiplier
             : PlaybackSpeeds[_playbackSpeedIndex] / 50f);
     }
 
-    private void ApplySpeed(float multiplier)
+    /// <summary>Re-apply the current speed (after fast-forward settings change).</summary>
+    internal void ReapplySpeed() => ApplyPlaybackSpeed();
+
+    internal void ApplySpeed(float multiplier)
     {
+        if (Paused) return;   // applied on resume (ApplyPlaybackSpeed)
         int targetFps = Mathf.RoundToInt(50f * multiplier);
         targetFps = Mathf.Max(1, targetFps);
         Application.targetFrameRate = targetFps;
 
-        if(_playingBack && multiplier > 10.0f)
-        {
-            if (!Components.Visual.RenderDistanceController.Instance.DisableRendering)
-                Components.Visual.RenderDistanceController.Instance.SetRendering(false);
-        }
-        else if (Components.Visual.RenderDistanceController.Instance.DisableRendering)
-        {
-            Components.Visual.RenderDistanceController.Instance.SetRendering(true);
-        }
+        // Fast-forward rendering, by speed:
+        //   up to --ff-threshold (2x)          full rendering
+        //   up to --ff-blank-above (10x)       throttled preview, getting choppier with
+        //                                      speed (--ff-preview-hz-max 50 -> --ff-preview-hz 10
+        //                                      real frames per second)
+        //   above that                         blank, the original fastest mode
+        // Levels whose gameplay depends on what gets drawn keep full rendering (see
+        // KeepFullRenderingForLevel), since reducing it there would change the run.
+        var rdc = Components.Visual.RenderDistanceController.Instance;
+        bool fastForward = _playingBack
+                           && multiplier > Components.Visual.RenderDistanceController.Threshold + 1e-4f
+                           && !rdc.KeepFullRenderingForLevel();
+        bool preview = multiplier <= Components.Visual.RenderDistanceController.BlankAbove + 1e-4f;
+        rdc.SetFastForward(fastForward, preview,
+            Components.Visual.RenderDistanceController.PreviewHzFor(multiplier));
     }
     
     // Resume the live script at most once per game frame, lazily, so its input
@@ -512,18 +639,22 @@ public sealed class DemoRecorder : MonoBehaviour
     }
     internal bool GetRecordedButtonDown(string actionName)
     {
+        if (Paused) return false;   // the frame repeats while paused; don't repeat presses
         if (_live != null) { EnsureLiveAdvanced(); return _live != null && _live.GetButtonDown(actionName); }
         return _data.GetButtonDown(actionName, Math.Min(CurrentFrame, _data.FrameCount - 1));
     }
 
     internal bool GetRecordedButtonUp(string actionName)
     {
+        if (Paused) return false;
         if (_live != null) { EnsureLiveAdvanced(); return _live != null && _live.GetButtonUp(actionName); }
         return _data.GetButtonUp(actionName, Math.Min(CurrentFrame, _data.FrameCount - 1));
     }
 
     internal float GetRecordedAxis(string actionName)
     {
+        // Look axes are per-frame deltas: repeating them while paused would turn the camera.
+        if (Paused && actionName.StartsWith("Look")) return 0f;
         if (_live != null) { EnsureLiveAdvanced(); return _live != null ? _live.GetAxis(actionName) : 0f; }
         return _data.GetAxis(actionName, Math.Min(CurrentFrame, _data.FrameCount - 1));
     }
@@ -534,7 +665,7 @@ public sealed class DemoRecorder : MonoBehaviour
     private static bool IsLiveScript(string path) =>
         !string.IsNullOrEmpty(path) && path.EndsWith(".lua", StringComparison.OrdinalIgnoreCase);
     
-    private void OpenDemo()
+    internal void OpenDemo()
     {
         var path = _fileDialog.OpenPath();
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -545,7 +676,7 @@ public sealed class DemoRecorder : MonoBehaviour
             LoadFile(path);
     }
 
-    private void SaveDemo()
+    internal void SaveDemo()
     {
         if (_data.FrameCount == 0) return;
 
@@ -717,7 +848,7 @@ public sealed class DemoRecorder : MonoBehaviour
             _liveProducedFrame = -1;
             _recording = false;
             _playingBack = true;
-            _demoStartFrame = Time.renderedFrameCount;
+            _demoStartFrame = SimFrame;
             _liveLevel = SceneManager.GetActiveScene().name;
 
             TASInput.disablePause = true;
@@ -807,6 +938,38 @@ public sealed class DemoRecorder : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Starts from a checkpoint the way a real run gets there: EnteredCheckpoint()
+    /// builds the same save state crossing the trigger would (the restore only uses
+    /// its checkpoint name, never the player position), then ResetToLastCheckpoint()
+    /// reloads the level to it. The checkpoint transform, the PlayerResizer poke and
+    /// the earlier rooms' syncers are all applied by the game during the load, just
+    /// as after a normal reset -- unlike TeleportToCheckpoint, which moves the player
+    /// after the level has already started.
+    /// </summary>
+    private void StartFromCheckpoint(int index)
+    {
+        try
+        {
+            var saveManager = GameManager.GM.GetComponent<SaveAndCheckpointManager>();
+            var checkpoints = Checkpoints();
+            if (saveManager == null || index < 0 || index >= checkpoints.Length || checkpoints[index] == null)
+            {
+                Debug.LogError($"[TAS] start_at_checkpoint({index}): no such checkpoint " +
+                               $"(level has {checkpoints.Length}).");
+                return;
+            }
+
+            saveManager.EnteredCheckpoint(checkpoints[index]);
+            saveManager.ResetToLastCheckpoint();
+            Debug.Log($"[TAS] starting from checkpoint {index} via the game's reset");
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"Failed to start from checkpoint {index}: {e}");
+        }
+    }
+
     private int GetCurrentCheckpointIndex()
     {
         var b = Bench.T0();
@@ -859,10 +1022,13 @@ public sealed class DemoRecorder : MonoBehaviour
         if (_checkpointsSorted)
         {
             // Pull each room index out once, then
-            // insertion-sort on the cached keys
+            // insertion-sort on the cached keys.
+            // Keyed on the checkpoint's top-level room (transform.root), the same key
+            // the game's own TeleportToCheckpointIndexDebug and syncers use. Keying on
+            // the parent gave -1 for any checkpoint nested deeper than one level.
             int[] order = new int[array.Length];
             for (int i = 0; i < array.Length; i++)
-                order[i] = roomOrder.GetRoomIndex(array[i].transform.parent);
+                order[i] = roomOrder.GetRoomIndex(array[i].transform.root);
 
             for (int i = 1; i < array.Length; i++)
             {
@@ -887,6 +1053,18 @@ public sealed class DemoRecorder : MonoBehaviour
     // Public wrapper so the live-script bridge can read the current checkpoint.
     public int CurrentCheckpointIndex() => GetCurrentCheckpointIndex();
 
+    /// <summary>Checkpoints in index order (the indices tas.start_at_checkpoint uses).
+    /// sorted is false when the level has no RoomOrder (then indices are -1 elsewhere).</summary>
+#if LEGACY
+    [HideFromIl2Cpp]
+#endif
+    internal CheckPoint[] IndexedCheckpoints(out bool sorted)
+    {
+        var list = Checkpoints();
+        sorted = _checkpointsSorted;
+        return list;
+    }
+
     /// <summary>How many checkpoints this level has. Shares the cached list.</summary>
     public int CheckpointCount() => Checkpoints().Length;
 
@@ -902,6 +1080,7 @@ public sealed class DemoRecorder : MonoBehaviour
         if (_resetting) yield break;
 
         _resetting = true;
+        _frozen = false;
         TASInput.blockAllInput = true;
         Time.timeScale = 1;
 

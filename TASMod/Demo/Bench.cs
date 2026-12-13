@@ -18,7 +18,9 @@ namespace SuperliminalTools.TASMod.Demo;
 /// stay compiled into Release builds. That is deliberate: you want to measure the
 /// build you actually ship, determinism patch and all.
 ///
-/// See the "Benchmarking" section of README.md for how to drive it.
+/// See the "Benchmarking" section of README.md for how to drive it. With
+/// --bench-scripts the report also breaks the game's own time down by script
+/// (ScriptProfiler).
 /// </summary>
 internal static class Bench
 {
@@ -99,6 +101,7 @@ internal static class Bench
         System.Array.Clear(_ticks, 0, _ticks.Length);
         System.Array.Clear(_calls, 0, _calls.Length);
         InputPolls = 0;
+        ScriptProfiler.Reset();
 
         _gcAtStart = System.GC.CollectionCount(0);
         _memAtStart = System.GC.GetTotalMemory(false);
@@ -179,9 +182,20 @@ internal static class Bench
                           $"{ms / frames:0.0000} ms/f  {_calls[i]} calls");
         }
 
+        // Game scripts, when --bench-scripts timed them individually.
+        if (ScriptProfiler.Enabled)
+        {
+            double scriptsMs = ScriptProfiler.TotalMs();
+            attributed += scriptsMs;
+            sb.AppendLine($"    {"game scripts",-14} {scriptsMs,9:0.0}ms {scriptsMs / totalMs * 100,5:0.0}%  " +
+                          $"{scriptsMs / frames:0.0000} ms/f");
+        }
+
         // The game itself, plus anything not instrumented. This should stay flat
         // across builds -- if it moves when you only touched the HUD, either the
         // measurement is bad or the change had a side effect you didn't intend.
+        // With --bench-scripts it is what's left after the scripts: physics,
+        // rendering and Unity's own work.
         sb.AppendLine($"    {"unattributed",-14} {totalMs - attributed,9:0.0}ms " +
                       $"{(totalMs - attributed) / totalMs * 100,5:0.0}%");
 
@@ -190,6 +204,8 @@ internal static class Bench
         sb.AppendLine($"    gc0={System.GC.CollectionCount(0) - _gcAtStart}  " +
                       $"alloc={(System.GC.GetTotalMemory(false) - _memAtStart) / 1024}KB  " +
                       $"inputPolls={InputPolls} ({(double)InputPolls / frames:0.0}/frame)");
+
+        ScriptProfiler.AppendReport(sb, totalMs, frames);
 
         sb.Append("    " + EndState(frames));
 

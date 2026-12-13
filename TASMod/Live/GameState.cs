@@ -172,6 +172,13 @@ public sealed class GameState
         if (DemoRecorder.Instance != null) DemoRecorder.Instance.RequestCheckpointWarp(index);
     }
 
+    // Start from a checkpoint through the game's real reset (see
+    // DemoRecorder.StartFromCheckpoint). Also lands at the end of the requested frame.
+    public void start_at_checkpoint(int index)
+    {
+        if (DemoRecorder.Instance != null) DemoRecorder.Instance.RequestCheckpointStart(index);
+    }
+
     // How many checkpoints this level has
     public int checkpoint_count()
         => DemoRecorder.Instance != null ? DemoRecorder.Instance.CheckpointCount() : 0;
@@ -276,6 +283,56 @@ public sealed class GameState
         var v = cc.velocity;
         if (v.x * v.x + v.z * v.z < 0.01f) return -999.0;
         return YawOf(new Vector3(v.x, 0f, v.z));
+    }
+
+    // ---- scale / held object --------------------------------------------
+
+    // Player scale (uniform; localScale.x, same number the HUD shows).
+    public double player_scale()
+    {
+        var p = Player;
+        return p != null ? p.transform.localScale.x : 0.0;
+    }
+
+    // Held object's scale (localScale.x), or -999 when nothing is held.
+    public double held_scale()
+    {
+        var g = Grabbed();
+        return g != null ? g.transform.localScale.x : -999.0;
+    }
+
+    // Distance from the camera to the held object's pivot, or -999 when nothing is held.
+    public double held_distance()
+    {
+        var g = Grabbed();
+        var c = Cam;
+        if (g == null || c == null) return -999.0;
+        return Vector3.Distance(c.transform.position, g.transform.position);
+    }
+
+    // Held object's world position (x, y, z); zeros when nothing is held.
+    public DynValue held_pos()
+    {
+        var g = Grabbed();
+        return Vec(g != null ? g.transform.position : Vector3.zero);
+    }
+
+#if !LEGACY
+    private static System.Reflection.FieldInfo _currentlyMantling;
+#endif
+
+    // True while the mantle lerp is moving the player up a ledge.
+    public bool is_mantling()
+    {
+        var p = Player;
+        var m = p != null ? p.GetComponentInChildren<PlayerLerpMantle>() : null;
+        if (m == null) return false;
+#if LEGACY
+        return m.currentlyMantling;
+#else
+        _currentlyMantling ??= AccessTools.Field(typeof(PlayerLerpMantle), "currentlyMantling");
+        return (bool)_currentlyMantling.GetValue(m);
+#endif
     }
 
     // ---- target selection ----------------------------------------------

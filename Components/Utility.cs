@@ -65,6 +65,8 @@ public static class Utility
 
         var text = child.AddComponent<Text>();
         text.fontSize = fontSize;
+        // Long labelled lines run past the box instead of wrapping mid-line.
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
 
         text.font = font;
 
@@ -90,6 +92,12 @@ public static class Utility
         ClassInjector.RegisterTypeInIl2Cpp<RenderDistanceController>();
         ClassInjector.RegisterTypeInIl2Cpp<NoClipController>();
         ClassInjector.RegisterTypeInIl2Cpp<GizmoVisibilityController>();
+        ClassInjector.RegisterTypeInIl2Cpp<TriggerVisualizerController>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.TASConsole>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.TraceController>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.FreeCamController>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.FreeCamPose>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.CheckpointVisualizerController>();
         ClassInjector.RegisterTypeInIl2Cpp<ColliderVisualizer>();
         ClassInjector.RegisterTypeInIl2Cpp<ColliderVisualizerController>();
         ClassInjector.RegisterTypeInIl2Cpp<FadeController>();
@@ -120,6 +128,11 @@ public static class Utility
         if (GizmoVisibilityController.Instance == null)
         {
             gameObject.AddComponent<GizmoVisibilityController>();
+        }
+
+        if (TriggerVisualizerController.Instance == null)
+        {
+            gameObject.AddComponent<TriggerVisualizerController>();
         }
 
         if (HUDController.Instance == null)

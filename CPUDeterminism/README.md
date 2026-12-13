@@ -26,7 +26,7 @@ Writes `Sites/rsqrt_sites_<version>.txt` (version label comes from the DLL's par
 
 ## Rebuilding the DLL
 
-Committed prebuilt, so you only need this if you change `determinism.cpp`:
+The DLL is committed prebuilt, so you only need this if you change `determinism.cpp` (commit the rebuilt DLL along with it):
 
 ```
 build.cmd
@@ -43,8 +43,8 @@ Must be x64; `Win32 error 193` in the log means you built 32-bit.
 
 ## Verifying / measuring
 
-Build the `DebugProbes` configuration for two hotkeys: **F9** runs an isolated 300-step rigidbody probe (files should be byte-identical across machines, but ignore any run whose header says `selfcheck : FAIL`), and **F8** dumps trap counts to `hits.txt`.
+Build the `DebugProbes` configuration for two hotkeys: **F10** runs an isolated 300-step rigidbody probe (files should be byte-identical across machines, but ignore any run whose header says `selfcheck : FAIL`), and **F8** dumps trap counts to `hits.txt`.
 
-F9 also reports `# sim ms`, so running it with and without `--no-cpu-determinism` gives you the patch's cost on a fixed workload. 
+F10 also reports `# sim ms`, so running it with and without `--no-cpu-determinism` gives you the patch's cost on a fixed workload. 
 
 If the cost ever matters, the traps can be replaced with jump trampolines that do the same exact arithmetic inline. The obstacle is that the sites are 3–4 bytes and a `jmp rel32` needs 5, so neighbouring instructions have to be relocated.

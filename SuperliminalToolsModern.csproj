@@ -16,7 +16,7 @@
     <DefineConstants Condition="'$(GameVersion)' == '1.10.2023.2.17'">$(DefineConstants);HAS_WARNING_CONTROLLER;HAS_INVERT_MULTIPLIER</DefineConstants>
 
     <!-- Build with the DebugProbes configuration (or /p:DebugProbes=true) to include
-         PhysicsProbe (F9), DesyncLog and the determinism hit dump (F8). Off by
+         PhysicsProbe (F10), DesyncLog and the determinism hit dump (F8). Off by
          default so releases ship no debug hotkeys. -->
     <Configurations>Debug;Release;DebugProbes</Configurations>
     <DebugProbes Condition="'$(Configuration)' == 'DebugProbes'">true</DebugProbes>
@@ -70,7 +70,9 @@
 		</Reference>
 	</ItemGroup>
 
-  <Target Name="BuildAllVersions" AfterTargets="Build">
+  <!-- Builds every version. Pass -p:SingleVersion=true with -p:GameVersion=... to
+       build only that one (faster while testing; Release packaging needs them all). -->
+  <Target Name="BuildAllVersions" AfterTargets="Build" Condition="'$(IsRecursiveBuild)' != 'true' AND '$(SingleVersion)' != 'true'">
     <MSBuild Projects="$(MSBuildProjectFile)" Properties="GameVersion=1.10.2020.12.10;IsRecursiveBuild=true" Targets="Build" />
     <MSBuild Projects="$(MSBuildProjectFile)" Properties="GameVersion=1.10.2023.2.17;IsRecursiveBuild=true" Targets="Build" />
   </Target>
