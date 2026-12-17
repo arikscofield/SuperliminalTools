@@ -5,7 +5,9 @@
 -- that reached that checkpoint and reset there.
 --
 -- Section times are remembered between runs in "<script>.sections.txt" next to the
--- script, and each section prints how it compares with the last and best runs.
+-- script, and each section prints how it compares with the last and best runs. In
+-- game they also go to the splits panel (top right; console `splits` or F2 F11
+-- toggles it), so the log doesn't have to stay open.
 local Frame = require("tas.frame")
 
 local Sections = {}
@@ -44,11 +46,19 @@ local function save_times(path, times, order)
     __tas_write(path, table.concat(out, "\n") .. "\n")
 end
 
+-- "+3" / "-2" frames, "same", or "new" when there's nothing saved to compare with.
 local function delta(took, ref)
     if not ref then return "new" end
     local d = took - ref
-    if d == 0 then return "=" end
+    if d == 0 then return "same" end
     return string.format("%+d", d)
+end
+
+-- The in-game splits panel (C# SplitsController through the game bridge). Offline
+-- there is no bridge and this does nothing.
+local function splits(method, ...)
+    local game = __tas_game
+    if game then game[method](...) end
 end
 
 -- ---------------------------------------------------------------- sections
@@ -60,15 +70,26 @@ function Sections.new(tas, from)
 
     local path = times_path()
     local times, order = load_times(path)
+    splits("splits_begin", __tas_script_name or "")
 
     -- `checkpoint` is the checkpoint index + 1 (0 = level start, no reset), so a
     -- section can be numbered by how many checkpoints precede it.
     function self.section(name, checkpoint, fn)
         n = n + 1
-        if n < from then return self end
+        if n < from then
+            local t = times[name]
+            splits("split_skipped", n, name, t and t.best or -1)
+            return self
+        end
         local cp = (checkpoint or 0) - 1
         if n == from and cp >= 0 then
             print(string.format("[skip] starting at section %d from checkpoint %d", n, cp))
+            -- Let the restarted level run a few normal frames first. Reloading on the
+            -- very first frame after the level restart (a frame with no physics step)
+            -- made the new scene start one physics step behind a full run's reset:
+            -- every rigidbody was missing its first gravity step, enough to change
+            -- aims and grabs (sections 1, 3, 4 of examples/induction.lua).
+            tas.wait(5)
             tas.start_at_checkpoint(cp)
         end
 
@@ -77,14 +98,21 @@ function Sections.new(tas, from)
         tas.release_all()
 
         local start = tas.frame_count()
-        print(string.format("[section %d] %s  (frame %d)", n, name, start))
+        print(string.format("[section %d] %s: start (frame %d)", n, name, start))
+        splits("split_started", n, name, start)
+        -- Optional observer (tas.statelog sets these); does nothing otherwise.
+        if tas.__section_begin then tas.__section_begin(n, name, from) end
         fn()
+        if tas.__section_end then tas.__section_end(n, name) end
         local took = tas.frame_count() - start
 
         local t = times[name]
-        print(string.format("[section %d] %s  took %d frames (%.2fs)  vs last %s  vs best %s  total %d",
+        local gold = t and took < t.best
+        print(string.format("[section %d] %s: %d frames (%.2fs) | vs last: %s | vs best: %s%s | run total: %d",
             n, name, took, took * Frame.FIXED_DT,
-            delta(took, t and t.last), delta(took, t and t.best), tas.frame_count()))
+            delta(took, t and t.last), delta(took, t and t.best), gold and " (new best)" or "",
+            tas.frame_count()))
+        splits("split_done", n, name, took, t and t.last or -1, t and t.best or -1)
 
         if not t then
             t = { last = took, best = took }

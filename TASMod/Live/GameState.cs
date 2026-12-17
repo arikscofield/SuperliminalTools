@@ -164,6 +164,17 @@ public sealed class GameState
     }
 
     public int checkpoint_epoch() => SaveGamePatch.epoch;
+
+    /// <summary>
+    /// Timing since the last scene load: physics steps, rendered frames,
+    /// Time.timeSinceLevelLoad, Time.fixedTime, Physics.gravity.y. For tas.statelog.
+    /// </summary>
+    public DynValue load_timing() => DynValue.NewTuple(
+        DynValue.NewNumber(DemoRecorder.StepsSinceLoad),
+        DynValue.NewNumber(Time.renderedFrameCount - DemoRecorder.LoadFrame),
+        DynValue.NewNumber(Time.timeSinceLevelLoad),
+        DynValue.NewNumber(Time.fixedTime),
+        DynValue.NewNumber(Physics.gravity.y));
     
     // Instantly move the player to a checkpoint (no reload).
     // lands at the end of the frame it's requested on
@@ -182,6 +193,20 @@ public sealed class GameState
     // How many checkpoints this level has
     public int checkpoint_count()
         => DemoRecorder.Instance != null ? DemoRecorder.Instance.CheckpointCount() : 0;
+
+    // Fast-forward to the edit (tas.ff_to_edit): lines < 0 turns it off for this run.
+    public void ff_to_edit(int lines, double speed)
+    {
+        if (DemoRecorder.Instance != null) DemoRecorder.Instance.SetEditFastForward(lines, (float)speed);
+    }
+
+    // ---- section splits panel (fed by sections.lua; display only) -------
+    // Saved times use -1 for "none".
+
+    public void splits_begin(string title) => SplitsController.Instance?.Begin(title);
+    public void split_skipped(int index, string name, int best) => SplitsController.Instance?.Skipped(index, name, best);
+    public void split_started(int index, string name, int startFrame) => SplitsController.Instance?.Started(index, name, startFrame);
+    public void split_done(int index, string name, int took, int last, int best) => SplitsController.Instance?.Done(index, name, took, last, best);
 
     // ---- vectors (returned as multiple Lua values: x, y, z) -------------
 
@@ -265,6 +290,17 @@ public sealed class GameState
 
         float m = Mathf.Sqrt(Mathf.Clamp01((float)speed));
         return Err(local.x * m, local.z * m);
+    }
+
+    /// <summary>
+    /// Whether the game builds this frame's move direction from the yaw AFTER the frame's
+    /// mouse turn (true) or before it (false); nil until a frame that both turned and
+    /// moved has shown which. See MoveTurnOrder. Used by tas.lock_move_comp().
+    /// </summary>
+    public DynValue move_sees_turn()
+    {
+        var v = MoveTurnOrder.MoveSeesTurn;
+        return v.HasValue ? DynValue.NewBoolean(v.Value) : DynValue.Nil;
     }
 
     //Player transform yaw - the rotaiton movement is actually built from
@@ -409,6 +445,39 @@ public sealed class GameState
 
         _targets.Add(matches[index - 1]);
         return _targets.Count - 1;
+    }
+
+    /// <summary>
+    /// Every active rigidbody, one line each, sorted by hierarchy path:
+    /// "path\tpos\trot\tvel\tangvel\tsleeping\tkinematic", floats with 9 significant
+    /// digits (equal text = bit-identical). For tas.statelog, to compare two runs'
+    /// physics objects frame by frame. Read-only.
+    /// </summary>
+    public string bodies()
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string F(float f) => f.ToString("G9", inv);
+        string V(Vector3 v) => F(v.x) + "," + F(v.y) + "," + F(v.z);
+
+        var lines = new List<string>();
+        var seen = new Dictionary<string, int>();
+        foreach (var rb in Object.FindObjectsOfType<Rigidbody>())
+        {
+            var t = rb.transform;
+            var path = t.name;
+            for (var p = t.parent; p != null; p = p.parent) path = p.name + "/" + path;
+            // Same-named siblings: number them in the order found.
+            seen.TryGetValue(path, out var dup);
+            seen[path] = dup + 1;
+            if (dup > 0) path += "#" + dup;
+
+            var q = t.rotation;
+            lines.Add(path + "\t" + V(t.position) + "\t" + F(q.x) + "," + F(q.y) + "," + F(q.z) + "," + F(q.w) +
+                      "\t" + V(rb.velocity) + "\t" + V(rb.angularVelocity) +
+                      "\t" + (rb.IsSleeping() ? "1" : "0") + "\t" + (rb.isKinematic ? "1" : "0"));
+        }
+        lines.Sort(System.StringComparer.Ordinal);
+        return string.Join("\n", lines);
     }
 
     public DynValue target_pos(int handle)

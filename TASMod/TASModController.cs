@@ -60,6 +60,10 @@ public sealed class TASModController : MonoBehaviour
         {
             gameObject.AddComponent<CheckpointVisualizerController>();
         }
+        if (SplitsController.Instance == null)
+        {
+            gameObject.AddComponent<SplitsController>();
+        }
     }
 
     private void Update()
@@ -161,6 +165,7 @@ public sealed class TASModController : MonoBehaviour
         (KeyCode.F8, () => "Trace" + OnOff(TraceController.Instance.Visible), () => TraceController.Instance.Toggle()),
         (KeyCode.F9, () => "Clear trace", () => TraceController.Instance.Clear()),
         (KeyCode.F10, () => "Checkpoint reset spots" + OnOff(CheckpointVisualizerController.Instance.Visible), () => CheckpointVisualizerController.Instance.Toggle()),
+        (KeyCode.F11, () => "Section splits" + OnOff(SplitsController.Instance.Visible), () => SplitsController.Instance.Toggle()),
     };
 
     internal void ToggleViewDistance()

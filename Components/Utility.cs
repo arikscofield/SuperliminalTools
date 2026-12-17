@@ -98,6 +98,7 @@ public static class Utility
         ClassInjector.RegisterTypeInIl2Cpp<TASMod.FreeCamController>();
         ClassInjector.RegisterTypeInIl2Cpp<TASMod.FreeCamPose>();
         ClassInjector.RegisterTypeInIl2Cpp<TASMod.CheckpointVisualizerController>();
+        ClassInjector.RegisterTypeInIl2Cpp<TASMod.SplitsController>();
         ClassInjector.RegisterTypeInIl2Cpp<ColliderVisualizer>();
         ClassInjector.RegisterTypeInIl2Cpp<ColliderVisualizerController>();
         ClassInjector.RegisterTypeInIl2Cpp<FadeController>();

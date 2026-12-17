@@ -170,7 +170,11 @@ class HUDController : MonoBehaviour
 
         // Which script line is producing the current frame (Lua scripts only).
         if (_recorder.State == PlaybackState.Playing && _recorder.IsLivePlayback)
+        {
             output += "Line   " + (_recorder.LiveWhere ?? "(unknown)") + "\n";
+            if (_recorder.EditFastForwardTarget > 0)
+                output += $"FF     to line {_recorder.EditFastForwardTarget} (edit on line {_recorder.EditedLine})\n";
+        }
 
         var hover = TASMod.TraceController.Instance != null ? TASMod.TraceController.Instance.HoverText : null;
         if (hover != null) output += hover + "\n";
@@ -220,6 +224,15 @@ class HUDController : MonoBehaviour
         var playerRotH = player.transform.rotation.eulerAngles.y;
         var playerRotV = GameManager.GM.playerCamera.transform.rotation.eulerAngles.x;
         output += $"Facing yaw {playerRotH:0.00000}  pitch {playerRotV:0.00000}\n";
+
+        // Free camera view (F3): where you're looking from, not where the body is.
+        if (TASMod.FreeCamController.Active)
+        {
+            var camPos = TASMod.FreeCamController.Position;
+            var camRot = TASMod.FreeCamController.Rotation.eulerAngles;
+            output += $"CamPos {camPos.x:0.0000} {camPos.y:0.0000} {camPos.z:0.0000}\n";
+            output += $"CamDir yaw {camRot.y:0.00000}  pitch {camRot.x:0.00000}\n";
+        }
 
         var playerVel = player.GetComponent<CharacterController>().velocity;
         double horizontal = Math.Sqrt((playerVel.x * playerVel.x) + (playerVel.z * playerVel.z));

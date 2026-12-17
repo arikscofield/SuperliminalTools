@@ -128,30 +128,37 @@ public class TASConsole : MonoBehaviour
         });
         Add("clear", "clear", "clear the console (Ctrl+L)", _ => { _log.Clear(); _scroll = 0; });
 
-        Add("bind", "bind <key> <command...>", "run a command when a key is pressed (KeyCode name or alias: F8, T, 1, kp3, shift, rctrl, esc, pgup, up, lmb, - ...)", a =>
+        Add("bind", "bind <key> [command | \"cmd; cmd\"]", "run a command when a key is pressed (KeyCode name or alias: F8, T, 1, kp3, shift, rctrl, esc, pgup, up, lmb, mb4/back, mb5/forward, - ...); quote to bind several; no command shows the key's bind", a =>
         {
+            if (a.Length == 1 && TryParseKey(a[0], out var shown))
+            {
+                Print(_binds.TryGetValue(shown, out var cur) ? $"{KeyName(shown)} -> {cur}" : $"{KeyName(shown)} isn't bound");
+                return;
+            }
             if (a.Length < 2) { Print("usage: bind <key> <command...>"); return; }
             if (!TryParseKey(a[0], out var key)) { Print($"unknown key '{a[0]}'"); return; }
             if (key == ToggleKey) { Print("that key opens the console"); return; }
+            var was = _binds.TryGetValue(key, out var prev) ? prev : null;
             _binds[key] = string.Join(" ", a.Skip(1));
             SaveBinds();
-            Print($"{key} -> {_binds[key]}");
+            Print($"{KeyName(key)} -> {_binds[key]}" + (was != null ? $"   (replaces: {was}; quote to bind several: bind {key} \"a; b\")" : ""));
         });
         Add("unbind", "unbind <key>", "remove a key binding", a =>
         {
             if (a.Length < 1 || !TryParseKey(a[0], out var key)) { Print("usage: unbind <key>"); return; }
-            Print(_binds.Remove(key) ? $"unbound {key}" : $"{key} wasn't bound");
+            Print(_binds.Remove(key) ? $"unbound {KeyName(key)}" : $"{KeyName(key)} wasn't bound");
             SaveBinds();
         });
         Add("binds", "binds", "list key bindings", _ =>
         {
             if (_binds.Count == 0) Print("no bindings");
-            foreach (var kv in _binds) Print($"{kv.Key,-12} {kv.Value}");
+            foreach (var kv in _binds) Print($"{KeyName(kv.Key),-12} {kv.Value}");
         });
 
         // Playback / recording (same as the hotkeys)
         Add("play", "play", "start playback of the opened file (F5)", _ => Rec.StartPlayback());
-        Add("stop", "stop", "stop playback or recording (F5)", _ =>
+        Add("toggle", "toggle", "exactly what F5 does: stop recording/playback, unfreeze, or play (bind this to move F5)", _ => Rec.PrimaryAction());
+        Add("stop", "stop", "stop playback or recording, or unfreeze", _ =>
         {
             if (Rec.State == PlaybackState.Recording) Rec.StopRecording();
             else if (Rec.State == PlaybackState.Playing) Rec.StopPlayback();
@@ -180,6 +187,22 @@ public class TASConsole : MonoBehaviour
             if (a.Length > 1 && TryFloat(a[1], out var hi)) RenderDistanceController.PreviewHzMax = hi;
             Rec.ReapplySpeed();
             Print($"ff_preview = {RenderDistanceController.PreviewHzMin} {RenderDistanceController.PreviewHzMax}");
+        });
+        Add("ff_edit", "ff_edit [lines|off] [speed]", "after saving a Lua script, replay fast until <lines> lines above the first changed line (default speed 20x; a script's tas.ff_to_edit overrides this)", a =>
+        {
+            if (a.Length < 1)
+            {
+                Print(DemoRecorder.EditFfLines < 0 ? "ff_edit = off"
+                    : $"ff_edit = {DemoRecorder.EditFfLines} lines before the edit, at {DemoRecorder.EditFfSpeed}x");
+                return;
+            }
+            if (a[0] == "off") { DemoRecorder.EditFfLines = -1; Print("ff_edit off"); return; }
+            if (!TryFloat(a[0], out var n) || n < 0) { Print("usage: ff_edit [lines|off] [speed]"); return; }
+            float sp = DemoRecorder.EditFfSpeed;
+            if (a.Length > 1 && (!TryFloat(a[1], out sp) || sp <= 0)) { Print("usage: ff_edit [lines|off] [speed]"); return; }
+            DemoRecorder.EditFfLines = (int)n;
+            DemoRecorder.EditFfSpeed = sp;
+            Print($"ff_edit = {(int)n} lines before the edit, at {sp}x (from the next run)");
         });
         Add("faster", "faster", "next speed step (= or ])", _ => Rec.IncreasePlaybackSpeed());
         Add("slower", "slower", "previous speed step (- or [)", _ => Rec.DecreasePlaybackSpeed());
@@ -236,6 +259,11 @@ public class TASConsole : MonoBehaviour
         {
             if (Rec.State == PlaybackState.Stopped) NoClipController.Instance.ToggleNoClip();
         });
+        Add("splits", "splits", "toggle the section splits panel, top right (F2 F11)", _ =>
+        {
+            SplitsController.Instance.Toggle();
+            Print("section splits " + (SplitsController.Instance.Visible ? "on" : "off"));
+        });
         Add("trace", "trace", "toggle the speed-coloured path trace (F2 F8)", _ => TraceController.Instance.Toggle());
         Add("trace_clear", "trace_clear", "erase the current trace (F2 F9)", _ => TraceController.Instance.Clear());
         Add("trace_base", "trace_base <speed>", "normal max speed at scale 1 (white on the trace; default 4)", a =>
@@ -287,6 +315,27 @@ public class TASConsole : MonoBehaviour
         });
         Add("pause", "pause", "pause / resume playback (P)", _ => Rec.TogglePause());
         Add("freecam", "freecam", "toggle the detached camera (F3)", _ => FreeCamController.Instance.Toggle());
+        Add("sens", "sens [x]", "show or set your mouse sensitivity (the game's setting; runs use 1 and put yours back after)", a =>
+        {
+            if (a.Length < 1)
+            {
+                Print(TASSensitivity.Forced
+                    ? $"sens = {TASSensitivity.User} (run in progress at {TASSensitivity.TasValue}; yours comes back when it stops)"
+                    : $"sens = {TASSensitivity.User}");
+                return;
+            }
+            if (!TryFloat(a[0], out var v) || v <= 0) { Print("usage: sens <x>  (x > 0)"); return; }
+            TASSensitivity.SetUser(v);
+            Print(TASSensitivity.Forced ? $"sens = {v} (applies when the run stops)" : $"sens = {v}");
+        });
+        Add("freecam_pos", "freecam_pos", "print the free camera's position and facing (also on the HUD while it's on)", _ =>
+        {
+            if (!FreeCamController.Active) { Print("free camera is off (F3)"); return; }
+            var p = FreeCamController.Position;
+            var r = FreeCamController.Rotation.eulerAngles;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            Print(string.Format(inv, "freecam pos {0:0.0000} {1:0.0000} {2:0.0000}  yaw {3:0.00000}  pitch {4:0.00000}", p.x, p.y, p.z, r.y, r.x));
+        });
         Add("freecam_sens", "freecam_sens <x>", "free camera mouse sensitivity (default 1.5)", a =>
         {
             if (a.Length < 1 || !TryFloat(a[0], out var v) || v <= 0) { Print($"freecam_sens = {FreeCamController.LookScale}"); return; }
@@ -298,10 +347,12 @@ public class TASConsole : MonoBehaviour
 
     public void Execute(string line)
     {
-        // ';' separates commands, so one bind can do several things.
-        foreach (var part in line.Split(';'))
+        // ';' separates commands. Quotes group: a ';' or space inside "..." doesn't split,
+        // and the quoted text is one argument. So `bind g "stop; unfreeze"; trace` binds
+        // both commands to g and then runs `trace` right away.
+        foreach (var part in SplitUnquoted(line))
         {
-            var args = part.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            var args = Tokenize(part);
             if (args.Length == 0) continue;
             if (!_commands.TryGetValue(args[0], out var cmd))
             {
@@ -315,6 +366,44 @@ public class TASConsole : MonoBehaviour
                 Debug.LogError(e.ToString());
             }
         }
+    }
+
+    /// <summary>Splits on ';' outside double quotes (the quotes are kept for Tokenize).</summary>
+    private static List<string> SplitUnquoted(string line)
+    {
+        var parts = new List<string>();
+        bool quoted = false;
+        int start = 0;
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '"') quoted = !quoted;
+            else if (line[i] == ';' && !quoted)
+            {
+                parts.Add(line.Substring(start, i - start));
+                start = i + 1;
+            }
+        }
+        parts.Add(line.Substring(start));
+        return parts;
+    }
+
+    /// <summary>Splits on whitespace outside double quotes; quotes are removed, and "" is an empty argument.</summary>
+    private static string[] Tokenize(string part)
+    {
+        var args = new List<string>();
+        var cur = new System.Text.StringBuilder();
+        bool quoted = false, inToken = false;
+        foreach (char c in part)
+        {
+            if (c == '"') { quoted = !quoted; inToken = true; }
+            else if (char.IsWhiteSpace(c) && !quoted)
+            {
+                if (inToken) { args.Add(cur.ToString()); cur.Clear(); inToken = false; }
+            }
+            else { cur.Append(c); inToken = true; }
+        }
+        if (inToken) args.Add(cur.ToString());
+        return args.ToArray();
     }
 
     #endregion
@@ -339,11 +428,25 @@ public class TASConsole : MonoBehaviour
         ["caps"] = KeyCode.CapsLock, ["capslock"] = KeyCode.CapsLock,
         ["up"] = KeyCode.UpArrow, ["down"] = KeyCode.DownArrow, ["left"] = KeyCode.LeftArrow, ["right"] = KeyCode.RightArrow,
         ["lmb"] = KeyCode.Mouse0, ["rmb"] = KeyCode.Mouse1, ["mmb"] = KeyCode.Mouse2,
+        // Unity numbers mouse buttons from 0 (Mouse0 = left), so the side buttons that
+        // Windows and most games call mouse 4/5 are Unity's Mouse3 (back) and Mouse4
+        // (forward); Unity's Mouse5/Mouse6 are a 6th/7th button. These names use the
+        // usual numbering. The KeyCode names (Mouse3, Mouse4, ...) still mean Unity's.
+        ["mb4"] = KeyCode.Mouse3, ["mouseback"] = KeyCode.Mouse3, ["back"] = KeyCode.Mouse3, ["xbutton1"] = KeyCode.Mouse3,
+        ["mb5"] = KeyCode.Mouse4, ["mouseforward"] = KeyCode.Mouse4, ["forward"] = KeyCode.Mouse4, ["xbutton2"] = KeyCode.Mouse4,
         ["-"] = KeyCode.Minus, ["="] = KeyCode.Equals, ["["] = KeyCode.LeftBracket, ["]"] = KeyCode.RightBracket,
         ["'"] = KeyCode.Quote, [","] = KeyCode.Comma, ["."] = KeyCode.Period, ["/"] = KeyCode.Slash, ["\\"] = KeyCode.Backslash,
         ["semicolon"] = KeyCode.Semicolon, // ';' itself separates console commands
         ["kp+"] = KeyCode.KeypadPlus, ["kp-"] = KeyCode.KeypadMinus, ["kp*"] = KeyCode.KeypadMultiply,
         ["kp/"] = KeyCode.KeypadDivide, ["kp."] = KeyCode.KeypadPeriod, ["kpenter"] = KeyCode.KeypadEnter,
+    };
+
+    /// <summary>A key's KeyCode name for console output, with the mouse side buttons labelled.</summary>
+    private static string KeyName(KeyCode k) => k switch
+    {
+        KeyCode.Mouse3 => "Mouse3 (back, mb4)",
+        KeyCode.Mouse4 => "Mouse4 (forward, mb5)",
+        _ => k.ToString(),
     };
 
     private static bool TryParseKey(string s, out KeyCode key)
@@ -457,8 +560,12 @@ public class TASConsole : MonoBehaviour
 
         if (!IsOpen)
         {
-            foreach (var kv in _binds)
-                if (Input.GetKeyDown(kv.Key)) Execute(kv.Value);
+            // Like the F-keys: while the tools menu owns the keys (or picked an item this
+            // frame), binds don't fire, so a menu pick can't also start playback.
+            if (TASModController.HotkeysCaptured) return;
+            // Snapshot first: a bound command may itself bind/unbind.
+            foreach (var cmd in _binds.Where(kv => Input.GetKeyDown(kv.Key)).Select(kv => kv.Value).ToList())
+                Execute(cmd);
             return;
         }
 

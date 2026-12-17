@@ -33,6 +33,12 @@ function Commands.build(sink, game)
 	-- True while a rotate/spin is in flight
 	local spinning = false
 
+	-- Off by default so existing scripts keep their exact inputs. See tas.lock_move_comp().
+	local move_turn_comp = false
+	-- Skip the comp when the game was seen to apply the move before the turn. On by
+	-- default; lock_move_comp(true, false) turns it off for scripts written before it.
+	local move_turn_detect = true
+
     -- One-shot values that attach to the next frame emitted, then clear.
     local pending_speed = nil
     local pending_reset = false
@@ -192,11 +198,30 @@ function Commands.build(sink, game)
 			end
 			
 			if live_move then
-				f["Move Horizontal"], f["Move Vertical"] = move_lock()
-				if f["Move Horizontal"] == 0 and f["Move Vertical"] == 0 then
+				local mx, my = move_lock()
+				if mx == 0 and my == 0 then
 					move_lock = nil
 					live_move = false
+				elseif move_turn_comp and not spinning
+					and not (move_turn_detect and game and game.move_sees_turn() == false) then
+					-- The lock's axes are relative to the yaw the player has NOW. If in
+					-- the game frame MouseLook turns the player by this frame's Look
+					-- Horizontal first, and FPSInputController then rotates the move axes
+					-- by that new yaw, every turning frame walks `d` degrees off the
+					-- locked heading. Rotate the axes back by -d so the world direction
+					-- comes out where the lock asked for it.
+					-- Unity doesn't fix the order of those two Updates, though: when
+					-- FPSInputController runs first it already uses the pre-turn yaw and
+					-- the rotation would CAUSE a d-degree error. game.move_sees_turn()
+					-- reports the order the game was seen to use (nil until a frame has
+					-- both turned and moved; then this keeps the old behaviour).
+					local d = (f["Look Horizontal"] or 0) * look_scale()
+					if d ~= 0 then
+						local c, sn = math.cos(math.rad(d)), math.sin(math.rad(d))
+						mx, my = mx * c - my * sn, my * c + mx * sn
+					end
 				end
+				f["Move Horizontal"], f["Move Vertical"] = mx, my
 			end
 			
 			sink:push(f, 1)
@@ -574,6 +599,24 @@ function Commands.build(sink, game)
     end
 
     function tas.unlock_move() move_lock = nil; return tas end
+
+	-- Make move locks account for turning on the same frame. Without it, a lock_move*
+	-- that runs while you look/turn heads off by that frame's turn (e.g. lock_move(78.5)
+	-- during look(80, 0, 10) travels ~86 until the look ends), because the game turns
+	-- the player before it applies the move axes. Off by default so existing scripts are
+	-- unchanged; it stays on until turned off, across sections like aim_lead.
+	-- `detect` (default true) skips the correction on frames where the game was seen to
+	-- build the move direction BEFORE applying the turn (game.move_sees_turn() == false),
+	-- where correcting would cause the error instead. Pass false to always correct, the
+	-- behaviour scripts written before detection existed were tuned against:
+	-- tas.lock_move_comp(true, false).
+	function tas.lock_move_comp(on, detect)
+		if on == nil then on = true end
+		if detect == nil then detect = true end
+		move_turn_comp = on and true or false
+		move_turn_detect = detect and true or false
+		return tas
+	end
     
     ------------------------------------------------------------------ Looking / Mouse Movement
 
@@ -784,6 +827,25 @@ function Commands.build(sink, game)
     function tas.speed(multiplier)
         assert(multiplier and multiplier > 0, "speed multiplier must be positive")
         pending_speed = multiplier
+        return tas
+    end
+
+    -- Fast-forward to the edit: when this script is replayed because you saved it,
+    -- play at `speed` (default 20x, i.e. as fast as the game runs) until the script
+    -- gets back to `lines_before` lines above the first line you changed, then drop
+    -- to normal speed. Call it at the top of the script, before any frames. Only the
+    -- playback speed changes, so the run is identical. A speed key (- = [ ]) during
+    -- the fast-forward cancels it. A tas.speed(x) reached during the fast-forward
+    -- plays at x from there, but reaching the target still drops back to normal
+    -- speed. tas.ff_to_edit(false) turns off the console default (ff_edit) for this
+    -- script. Does nothing offline.
+    function tas.ff_to_edit(lines_before, speed)
+        if not game then return tas end
+        if lines_before == false then lines_before = -1 end
+        lines_before = lines_before or 0
+        speed = speed or 20
+        assert(speed > 0, "ff_to_edit speed must be positive")
+        game.ff_to_edit(math.floor(lines_before), speed)
         return tas
     end
 

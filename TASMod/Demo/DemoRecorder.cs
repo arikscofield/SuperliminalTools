@@ -57,6 +57,14 @@ public sealed class DemoRecorder : MonoBehaviour
     private bool _playingBack;
     private bool _resetting;
     private bool _lastUpdateWasFixed;
+
+    /// <summary>
+    /// Physics steps (FixedUpdates) and rendered frames since the last scene load,
+    /// for tas.statelog: whether a section starts the same number of steps after
+    /// its reload in a full run and a skipped one.
+    /// </summary>
+    public static int StepsSinceLoad { get; private set; }
+    public static int LoadFrame { get; private set; }
     private bool _needsCheckpointReset;
     private int _pendingCheckpointWarp = -1;
     private int _pendingCheckpointStart = -1;
@@ -74,6 +82,26 @@ public sealed class DemoRecorder : MonoBehaviour
     private float _customSpeedMultiplier = 1f;
 
     private Live.LiveScript _live;
+
+    // ---- fast-forward to the edit ----------------------------------------------
+    // After a live script is saved, a replay can run fast until the script gets back
+    // to the first line that changed (minus a margin), then drop to the normal speed.
+    // Only the speed changes, so the run itself stays the same.
+    //   EditFfLines   console default (ff_edit); -1 = off. A script's tas.ff_to_edit
+    //                 overrides it for that run.
+    //   _editLine     first line that differs from the previous save, 1-based; -1 = unknown.
+    //   _ffTarget     line that ends the fast-forward this run; -1 = not fast-forwarding.
+    internal static int EditFfLines = -1;
+    internal static float EditFfSpeed = 20f;
+    private string _lastScriptText;
+    private int _editLine = -1;
+    private int _ffTarget = -1;
+    private float _ffSpeed = 20f;
+
+    /// <summary>The line the current run fast-forwards to, or -1.</summary>
+    public int EditFastForwardTarget => _ffTarget;
+    /// <summary>First line changed by the last save of the script, or -1.</summary>
+    public int EditedLine => _editLine;
     private int _liveProducedFrame = -1;
     private string _liveLevel;
 
@@ -149,6 +177,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void FixedUpdate()
     {
+        StepsSinceLoad++;
         if (_lastUpdateWasFixed && (_recording || _playingBack))
         {
             Debug.LogError(Time.timeSinceLevelLoad + ": Double FixedUpdate() during recording/playback");
@@ -160,6 +189,9 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void LateUpdate()
     {
+        // Before the live script resumes below, so a lock this frame already knows.
+        Live.MoveTurnOrder.Sample();
+
         if (_resetting) return;
 
         HandleHotkeys();
@@ -182,10 +214,22 @@ public sealed class DemoRecorder : MonoBehaviour
                 if (_live.Reset) _needsCheckpointReset = true;
                 if (_live.Speed.HasValue)
                 {
-                    _usingCustomSpeed = true;
-                    _customSpeedMultiplier = _live.Speed.Value;
-                    ApplySpeed(_live.Speed.Value);
+                    if (_ffTarget > 0)
+                    {
+                        // While fast-forwarding to the edit, tas.speed(x) replaces the
+                        // fast-forward speed only: it applies at once, and reaching the
+                        // target still drops back to the speed the run would have
+                        // without the fast-forward (normally 1x).
+                        _ffSpeed = Mathf.Max(0.02f, _live.Speed.Value);
+                    }
+                    else
+                    {
+                        _usingCustomSpeed = true;
+                        _customSpeedMultiplier = _live.Speed.Value;
+                    }
+                    ApplyPlaybackSpeed();
                 }
+                CheckEditFastForward();
                 if (_live.Finished)
                 {
                     bool freeze = _live.FreezeRequested;
@@ -250,23 +294,19 @@ public sealed class DemoRecorder : MonoBehaviour
         if (Input.GetKeyDown(KeyCode.F8)) SuperliminalToolsPlugin.DumpDeterminismHits();
 #endif
 
+        if (Input.GetKeyDown(KeyCode.F5))
+        {
+            PrimaryAction();
+            return;   // the state just changed: don't read the other keys against it
+        }
+
         if (_recording)
         {
-            if (Input.GetKeyDown(KeyCode.F5)) StopRecording();
             if (Input.GetKeyDown(KeyCode.F7)) TriggerCheckpointReset();
         }
-        else if (_playingBack)
+        else if (!_playingBack && !_frozen)
         {
-            if (Input.GetKeyDown(KeyCode.F5)) StopPlayback();
-        }
-        else if (_frozen)
-        {
-            if (Input.GetKeyDown(KeyCode.F5)) Unfreeze();
-        }
-        else
-        {
-            if (Input.GetKeyDown(KeyCode.F5)) StartPlayback();
-            else if (Input.GetKeyDown(KeyCode.F6)) StartRecording();
+            if (Input.GetKeyDown(KeyCode.F6)) StartRecording();
             else if (Input.GetKeyDown(KeyCode.F7)) StartRecordingFromCheckpoint();
 
 
@@ -370,6 +410,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
     internal void StopRecording()
     {
+        TASSensitivity.Restore();
         TASInput.disablePause = false;
         _playbackSpeedIndex = 5;
         _usingCustomSpeed = false;
@@ -446,6 +487,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
         _recording = false;
         _playingBack = false;
+        _ffTarget = -1;
 
         _playbackSpeedIndex = 5;
         _usingCustomSpeed = false;
@@ -458,6 +500,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
         TASInput.disablePause = false;
         TASInput.StopPlayback();
+        TASSensitivity.Restore();
 
         if (benchWantsAnotherRun) StartCoroutine(BenchNextRun());
         else Bench.Summary();
@@ -514,6 +557,20 @@ public sealed class DemoRecorder : MonoBehaviour
         Debug.Log($"[TAS] frozen at the end of the script. F5 to unfreeze.");
     }
 
+    /// <summary>
+    /// What F5 does, by state: stop a recording, stop playback, unfreeze after
+    /// tas.freeze(), or start playback. The console's `toggle` command calls this, so a
+    /// key bound to it behaves exactly like F5.
+    /// </summary>
+    internal void PrimaryAction()
+    {
+        if (_resetting) return;   // F5 is ignored mid level-reset too (LateUpdate returns early)
+        if (_recording) StopRecording();
+        else if (_playingBack) StopPlayback();
+        else if (_frozen) Unfreeze();
+        else StartPlayback();
+    }
+
     internal void Unfreeze()
     {
         if (!_frozen) return;
@@ -523,6 +580,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
     internal void IncreasePlaybackSpeed()
     {
+        _ffTarget = -1;   // the user took over the speed
         _playbackSpeedIndex++;
         if (_playbackSpeedIndex >= PlaybackSpeeds.Length)
             _playbackSpeedIndex = PlaybackSpeeds.Length - 1;
@@ -533,6 +591,7 @@ public sealed class DemoRecorder : MonoBehaviour
 
     internal void DecreasePlaybackSpeed()
     {
+        _ffTarget = -1;
         _playbackSpeedIndex--;
         if (_playbackSpeedIndex < 0)
             _playbackSpeedIndex = 0;
@@ -568,6 +627,7 @@ public sealed class DemoRecorder : MonoBehaviour
     /// <summary>Console: set an exact playback multiplier (e.g. 3 = 3x).</summary>
     internal void SetCustomSpeed(float multiplier)
     {
+        _ffTarget = -1;
         _usingCustomSpeed = true;
         _customSpeedMultiplier = Mathf.Max(0.02f, multiplier);
         ApplyPlaybackSpeed();
@@ -575,8 +635,63 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void ApplyPlaybackSpeed()
     {
+        if (_ffTarget > 0 && _playingBack) { ApplySpeed(_ffSpeed); return; }
         ApplySpeed(_usingCustomSpeed ? _customSpeedMultiplier
             : PlaybackSpeeds[_playbackSpeedIndex] / 50f);
+    }
+
+    /// <summary>
+    /// Set up fast-forward to the edit for this run: run at `speed` until the script
+    /// reaches `linesBefore` lines above the first line changed by the last save.
+    /// linesBefore &lt; 0 turns it off. Called at run start (console default) and by
+    /// tas.ff_to_edit (Lua), which overrides the default for the run.
+    /// </summary>
+    internal void SetEditFastForward(int linesBefore, float speed)
+    {
+        if (!IsLivePlayback) return;
+        int target = linesBefore >= 0 && _editLine > 0 ? _editLine - linesBefore : -1;
+        // Nothing to skip when the target is the top of the file.
+        _ffTarget = target > 1 ? target : -1;
+        _ffSpeed = Mathf.Max(0.02f, speed);
+        if (_ffTarget > 0)
+            Debug.Log($"[TAS] fast-forwarding at {_ffSpeed}x to line {_ffTarget} (first edit on line {_editLine})");
+        ApplyPlaybackSpeed();
+    }
+
+    // Ends the fast-forward once the main script's innermost running line reaches the
+    // target. The innermost frame in the script's own file is used (not the outermost)
+    // so code inside a section's function counts by its own line, not by the line of
+    // the s.section(...) call around it. Latched: loops jumping back don't restart it.
+    private void CheckEditFastForward()
+    {
+        if (_ffTarget <= 0 || _live == null) return;
+        int line = _live.InnermostScriptLine();
+        if (line < _ffTarget && !_live.Finished) return;
+        Debug.Log($"[TAS] reached line {line} on frame {CurrentFrame}: back to normal speed");
+        _ffTarget = -1;
+        ApplyPlaybackSpeed();
+    }
+
+    /// <summary>First 1-based line where two texts differ (line endings ignored), or -1 if equal.</summary>
+    private static int FirstDifferentLine(string a, string b)
+    {
+        var la = a.Replace("\r\n", "\n").Split('\n');
+        var lb = b.Replace("\r\n", "\n").Split('\n');
+        int n = Math.Min(la.Length, lb.Length);
+        for (int i = 0; i < n; i++)
+            if (la[i] != lb[i]) return i + 1;
+        return la.Length == lb.Length ? -1 : n + 1;
+    }
+
+    private static string ReadShared(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs);
+            return sr.ReadToEnd();
+        }
+        catch (Exception) { return null; }
     }
 
     /// <summary>Re-apply the current speed (after fast-forward settings change).</summary>
@@ -801,6 +916,8 @@ public sealed class DemoRecorder : MonoBehaviour
     {
         _lastOpenedFile = path;
         _lastFileWriteTime = File.GetLastWriteTime(path);
+        _lastScriptText = ReadShared(path);
+        _editLine = -1;
         var level = Live.LiveScript.DeclaredLevel(path);
         Debug.Log($"Loaded live script: {path} (press F5 to run)" +
                   (string.IsNullOrEmpty(level) ? " -- no tas.level() declared, be on the target level first."
@@ -854,6 +971,10 @@ public sealed class DemoRecorder : MonoBehaviour
             TASInput.disablePause = true;
             TASInput.StartPlayback(this);
 
+            // Console default; the script's own tas.ff_to_edit (run on its first
+            // resume, before any frame plays) overrides it.
+            SetEditFastForward(EditFfLines, EditFfSpeed);
+
             Bench.Begin();
         }));
     }
@@ -891,7 +1012,20 @@ public sealed class DemoRecorder : MonoBehaviour
 
         // Update the timestamp first so we don't re-trigger on our own reload.
         _lastFileWriteTime = File.GetLastWriteTime(_lastOpenedFile);
-        Debug.Log($"Reloading live script: {_lastOpenedFile}");
+
+        // Where the script changed, for fast-forward to the edit. A save with no
+        // change keeps the previous edit line, so it replays to the same place.
+        var text = ReadShared(_lastOpenedFile);
+        if (text != null)
+        {
+            if (_lastScriptText != null)
+            {
+                int changed = FirstDifferentLine(_lastScriptText, text);
+                if (changed > 0) _editLine = changed;
+            }
+            _lastScriptText = text;
+        }
+        Debug.Log($"Reloading live script: {_lastOpenedFile}" + (_editLine > 0 ? $" (first change on line {_editLine})" : ""));
         StartLivePlayback(_lastOpenedFile);
     }
     #endregion
@@ -1118,7 +1252,8 @@ public sealed class DemoRecorder : MonoBehaviour
         SceneManager.sceneLoaded += OnLoaded;
 #endif
 
-        GameManager.GM.GetComponent<PlayerSettingsManager>()?.SetMouseSensitivity(1f);
+        // Runs play at sensitivity 1; the player's own value comes back when the run stops.
+        TASSensitivity.Force();
 
 #if !LEGACY
         GameManager.GM.TriggerScenePreUnload();
@@ -1149,6 +1284,9 @@ public sealed class DemoRecorder : MonoBehaviour
 
     private void OnLoadSetup(Scene scene, LoadSceneMode mode)
     {
+        StepsSinceLoad = 0;
+        LoadFrame = Time.renderedFrameCount;
+        Live.MoveTurnOrder.Reset();
         // The cached checkpoints belong to the scene we just left.
         _checkpoints = null;
         SaveGamePatch.currentCheckpoint = null;
@@ -1168,10 +1306,13 @@ public sealed class DemoRecorder : MonoBehaviour
             }
         }
 
-        if (GameManager.GM.player != null)
+        // Only while a run holds the TAS sensitivity: between runs the player keeps
+        // their own. A session that closed mid-run gets its value back here.
+        TASSensitivity.RecoverIfLeftForced();
+        if (TASSensitivity.Forced && GameManager.GM.player != null)
         {
-            GameManager.GM.player.GetComponent<MouseLook>().sensitivityX = 1.0f;
-            GameManager.GM.playerCamera.GetComponent<MouseLook>().sensitivityY = 1.0f;
+            GameManager.GM.player.GetComponent<MouseLook>().sensitivityX = TASSensitivity.TasValue;
+            GameManager.GM.playerCamera.GetComponent<MouseLook>().sensitivityY = TASSensitivity.TasValue;
         }
 
         QualitySettings.vSyncCount = 0;

@@ -51,6 +51,7 @@ public sealed class LiveScript
     public bool FreezeRequested { get; private set; }
 
     private readonly string _scriptDir;
+    private readonly string _chunkName;   // the user script's chunk name: its file name
 
     static LiveScript()
     {
@@ -99,7 +100,8 @@ public sealed class LiveScript
         _script.DoString(RequireBootstrap);
 
         var code = File.ReadAllText(scriptPath);
-        var fn = _script.LoadString(code, null, Path.GetFileName(scriptPath));
+        _chunkName = Path.GetFileName(scriptPath);
+        var fn = _script.LoadString(code, null, _chunkName);
         _co = _script.CreateCoroutine(fn);
     }
     
@@ -223,6 +225,28 @@ public sealed class LiveScript
             // Stack inspection is diagnostics only; never let it break a run.
         }
         return null;
+    }
+
+    /// <summary>
+    /// The line the script's own file is at right now: the innermost call frame in
+    /// the main script (not in tas/* or in required user modules), or -1. Used by
+    /// fast-forward to the edit.
+    /// </summary>
+    public int InnermostScriptLine()
+    {
+        try
+        {
+            foreach (var item in _co.Coroutine.GetStackTrace(0))
+            {
+                if (item.RetAddress <= 0) continue;
+                var loc = SourceRefAt(item.RetAddress - 1);
+                if (loc == null) continue;
+                var src = _script.GetSourceCode(loc.SourceIdx);
+                if (src != null && src.Name == _chunkName) return loc.FromLine;
+            }
+        }
+        catch (Exception) { }
+        return -1;
     }
 
     /// <summary>
